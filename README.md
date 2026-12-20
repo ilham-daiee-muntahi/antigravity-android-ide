@@ -5,7 +5,9 @@ Android IDE replicating the Windows/Linux **Google Antigravity IDE** workbench a
 ## Features
 
 ### IDE Workbench
-- **Antigravity Dark Layout**: Activity Bar, collapsible Explorer, multi-tab **CodeMirror 6** editor, Bottom `xterm.js` Terminal (`bash`, live `agy` TUI, `Problems`, `Quota`), and Right Agent Panel.
+- **20 Popular VS Code Color Themes**: Live-switchable **Themes** tab in Settings (16 Dark + 4 Light including Antigravity Dark, Dark+, One Dark Pro, Dracula, Tokyo Night, Catppuccin Mocha/Macchiato/Latte, GitHub Dark/Dimmed/Light, Nord, Monokai Pro, Gruvbox Dark, Night Owl, Ayu Mirage, Solarized Dark/Light, One Light) synced across UI chrome, CodeMirror 6 syntax, `xterm.js`, and Android status/navigation bars.
+- **Custom Themed Dropdowns**: Portal-based `<ThemedSelect>` popovers replace all native Android `<select>` dialogs with searchable, dark/light theme-aware menus.
+- **Antigravity Layout**: Activity Bar, collapsible Explorer, multi-tab **CodeMirror 6** editor, Bottom `xterm.js` Terminal (`bash`, live `agy` TUI, `Problems`, `Quota`), and Right Agent Panel.
 - **Responsive Android Ergonomics**: Full multi-pane desktop layout in landscape/tablet; slide-over drawers + scrollable touch shortcut bar in portrait; hardware keyboard shortcut interception.
 - **Editor Power-Ups**:
   - **Go-to-Line (`Ctrl+G`)** & **Symbol Outline (`Ctrl+Shift+O`)** for fast navigation.
@@ -26,6 +28,7 @@ Android IDE replicating the Windows/Linux **Google Antigravity IDE** workbench a
 - **Agent Checkpoints & Rewind**: Automatic per-turn file snapshots let you **↺ Restore checkpoint** to revert file edits from any turn onward without touching git history.
 - **Image Attach & Voice Dictation**: Attach Android screenshots/images (ACP image blocks) and dictate prompts using native Android speech recognition.
 - **Dual-Mode `agy` Integration**:
+  - **Orchestrator Mode**: One-tap **Orch** pill in the Agent toolbar, `Orchestrator (Neon)` & `Orchestrator (Carbon)` pinned at the top of the model picker, plus searchable **Planner** & **Executor** selectors synced with `~/.gemini/antigravity-cli/settings.json`.
   - Structured Agent GUI over `agy acp --stdio` (streaming text, `/` slash commands, `@` file mentions, `!` shell commands, model & mode pickers).
   - Native GUI managers for `agy models`, `conversations`, `mcp`, `plugin`, `usage`, and `settings.json`.
   - Full interactive `agy` PTY terminal tab.
