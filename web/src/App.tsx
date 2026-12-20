@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Plus, RefreshCw } from "lucide-react";
 import { ActivityBar } from "./components/ActivityBar";
 import { AgentManagerView } from "./components/AgentManagerView";
 import { AgentPanel } from "./components/AgentPanel";
@@ -19,7 +20,9 @@ import {
   AcpSocketClient,
   bridgeApi,
   getBridgeConfig,
+  getSavedSession,
   getSavedWorkspace,
+  saveActiveSession,
   saveWorkspace,
   type SessionStatePayload,
 } from "./lib/bridge";
@@ -130,6 +133,9 @@ export const App: React.FC = () => {
   const termSenderRef = useRef<((data: string) => void) | null>(null);
   const activeAgentMsgIdRef = useRef<string | null>(null);
   const activeThoughtMsgIdRef = useRef<string | null>(null);
+  const activeUserMsgIdRef = useRef<string | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const restoringSessionRef = useRef(false);
 
   const connected = connState === "connected";
 
@@ -160,13 +166,18 @@ export const App: React.FC = () => {
   }, []);
 
   const startNewSession = useCallback(
-    async (cwdOverride?: string) => {
+    async (cwdOverride?: string, opts?: { clearSaved?: boolean }) => {
       const client = acpRef.current;
       if (!client) return;
+      const targetCwd = cwdOverride || workspace;
+      if (opts?.clearSaved) {
+        saveActiveSession(targetCwd, null);
+      }
       try {
         const sess = await client.request<SessionStatePayload>("session/new", {
-          cwd: cwdOverride || workspace,
+          cwd: targetCwd,
         });
+        activeSessionIdRef.current = sess.sessionId;
         setSessionId(sess.sessionId);
         if (sess.models?.length) setModels(sess.models);
         if (sess.currentModelId) setCurrentModelId(sess.currentModelId);
@@ -177,6 +188,7 @@ export const App: React.FC = () => {
         setMessages([]);
         activeAgentMsgIdRef.current = null;
         activeThoughtMsgIdRef.current = null;
+        activeUserMsgIdRef.current = null;
       } catch (err) {
         setMessages((prev) => [
           ...prev,
@@ -260,6 +272,14 @@ export const App: React.FC = () => {
           return;
         }
         if (type === "session_update") {
+          if (
+            typeof ev.sessionId === "string" &&
+            ev.sessionId &&
+            activeSessionIdRef.current &&
+            ev.sessionId !== activeSessionIdRef.current
+          ) {
+            return;
+          }
           const update = (ev.update || {}) as Record<string, unknown>;
           const kind = String(update.sessionUpdate || update.type || "");
 
@@ -275,11 +295,29 @@ export const App: React.FC = () => {
             setCurrentModeId(update.currentModeId);
             return;
           }
+          if (kind === "user_message_chunk") {
+            const content = (update.content || {}) as { text?: string };
+            const chunkText = String(content.text || "");
+            if (!chunkText) return;
+            activeAgentMsgIdRef.current = null;
+            activeThoughtMsgIdRef.current = null;
+            setMessages((prev) => {
+              const id = activeUserMsgIdRef.current;
+              if (id && prev.some((m) => m.id === id)) {
+                return prev.map((m) => (m.id === id ? { ...m, text: m.text + chunkText } : m));
+              }
+              const newId = `ru_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+              activeUserMsgIdRef.current = newId;
+              return [...prev, { id: newId, kind: "user", text: chunkText }];
+            });
+            return;
+          }
           if (kind === "agent_message_chunk") {
             const content = (update.content || {}) as { text?: string };
             const chunkText = String(content.text || "");
             if (!chunkText) return;
             activeThoughtMsgIdRef.current = null;
+            activeUserMsgIdRef.current = null;
             setMessages((prev) => {
               const id = activeAgentMsgIdRef.current;
               if (id && prev.some((m) => m.id === id)) {
@@ -295,6 +333,7 @@ export const App: React.FC = () => {
             const content = (update.content || {}) as { text?: string };
             const chunkText = String(content.text || "");
             if (!chunkText) return;
+            activeUserMsgIdRef.current = null;
             setMessages((prev) => {
               const id = activeThoughtMsgIdRef.current;
               if (id && prev.some((m) => m.id === id)) {
@@ -308,6 +347,7 @@ export const App: React.FC = () => {
           }
           if (kind === "tool_call" || kind === "tool_call_update") {
             activeAgentMsgIdRef.current = null;
+            activeUserMsgIdRef.current = null;
             const callId = String(update.toolCallId || update.id || `tc_${Date.now()}`);
             setMessages((prev) => {
               const exists = prev.find((m) => m.toolCallId === callId);
@@ -366,10 +406,9 @@ export const App: React.FC = () => {
     };
   }, [triggerTermuxStart]);
 
-  // Auto-create ACP session & load models/orchestrator/conversations once connected
+  // Load models/orchestrator/conversations/usage once connected
   useEffect(() => {
     if (!connected) return;
-    if (!sessionId) startNewSession(workspace);
     refreshConversations();
     bridgeApi
       .agyOrchestrator()
@@ -377,17 +416,6 @@ export const App: React.FC = () => {
         if (cfg) setOrchestrator(cfg);
       })
       .catch(() => {});
-    const refreshUsage = () => {
-      bridgeApi
-        .agyUsage()
-        .then((res) => {
-          if (Array.isArray(res.rows)) setQuotaRows(res.rows);
-        })
-        .catch(() => {});
-    };
-    refreshUsage();
-    const usageTimer = window.setInterval(refreshUsage, 120_000);
-    return () => clearInterval(usageTimer);
     bridgeApi
       .agyModels()
       .then((res) => {
@@ -406,7 +434,25 @@ export const App: React.FC = () => {
         });
       })
       .catch(() => {});
-  }, [connected, sessionId, startNewSession, workspace, refreshConversations]);
+    const refreshUsage = () => {
+      bridgeApi
+        .agyUsage()
+        .then((res) => {
+          if (Array.isArray(res.rows)) setQuotaRows(res.rows);
+        })
+        .catch(() => {});
+    };
+    refreshUsage();
+    const usageTimer = window.setInterval(refreshUsage, 120_000);
+    return () => clearInterval(usageTimer);
+  }, [connected, refreshConversations]);
+
+  // Refresh conversations when opening Conversations tab or Agent Manager
+  useEffect(() => {
+    if (connected && (leftView === "conversations" || managerMode)) {
+      refreshConversations();
+    }
+  }, [connected, leftView, managerMode, refreshConversations]);
 
   // File & Diff helpers
   const openFile = useCallback(async (filePath: string) => {
@@ -522,35 +568,81 @@ export const App: React.FC = () => {
   );
 
   const openConversation = useCallback(
-    async (convId: string) => {
-      setMessages([{ id: `sys_load_${Date.now()}`, kind: "system", text: "Loading conversation..." }]);
-      setRightOpen(true);
-      try {
-        const tr = await bridgeApi.agyTranscript(convId, 120);
-        const prefix: AgentMessageItem[] = tr.truncated
-          ? [{ id: `tr_note_${Date.now()}`, kind: "system", text: `Showing latest ${tr.messages.length} items (${tr.totalLines} transcript entries).` }]
-          : [];
-        setMessages([...prefix, ...tr.messages]);
-      } catch (err) {
-        setMessages([{ id: `tr_err_${Date.now()}`, kind: "system", text: `Transcript unavailable: ${(err as Error).message}` }]);
-      }
+    async (convId: string, opts?: { silentFallbackToNew?: boolean }) => {
+      activeSessionIdRef.current = convId;
       setSessionId(convId);
+      activeUserMsgIdRef.current = null;
+      activeAgentMsgIdRef.current = null;
+      activeThoughtMsgIdRef.current = null;
+      setMessages([{ id: `sys_load_${Date.now()}`, kind: "system", text: "Loading conversation..." }]);
+      if (!opts?.silentFallbackToNew) setRightOpen(true);
+
+      let hasTranscript = false;
       try {
-        const sess = await acpRef.current?.request<SessionStatePayload>("session/load", {
-          sessionId: convId,
-          cwd: workspace,
-        });
+        const tr = await bridgeApi.agyTranscript(convId, 150);
+        hasTranscript = tr.messages.length > 0;
+        if (hasTranscript) {
+          const prefix: AgentMessageItem[] = tr.truncated
+            ? [{ id: `tr_note_${Date.now()}`, kind: "system", text: `Showing latest ${tr.messages.length} items (${tr.totalLines} transcript entries).` }]
+            : [];
+          setMessages([...prefix, ...tr.messages]);
+        } else {
+          setMessages([]);
+        }
+      } catch (err) {
+        if (!opts?.silentFallbackToNew) {
+          setMessages([{ id: `tr_err_${Date.now()}`, kind: "system", text: `Transcript unavailable: ${(err as Error).message}` }]);
+        } else {
+          setMessages([]);
+        }
+      }
+
+      try {
+        const sess = await acpRef.current?.request<SessionStatePayload>(
+          hasTranscript ? "session/resume" : "session/load",
+          {
+            sessionId: convId,
+            cwd: workspace,
+            replay: !hasTranscript,
+          }
+        );
         if (sess?.models?.length) setModels(sess.models);
         if (sess?.currentModelId) setCurrentModelId(sess.currentModelId);
         if (sess?.modes?.length) setModes(sess.modes);
         if (sess?.currentModeId) setCurrentModeId(sess.currentModeId);
-      } catch {
-        // Transcript remains viewable even if server cannot live-resume an older CLI session
+        if (sess?.commands?.length) setCommands(sess.commands);
+        if (sess?.usage) setUsage(sess.usage);
+        saveActiveSession(workspace, convId);
+      } catch (err) {
+        if (opts?.silentFallbackToNew) {
+          saveActiveSession(workspace, null);
+          await startNewSession(workspace);
+          return;
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `res_err_${Date.now()}`,
+            kind: "system",
+            text: `Live resume failed (${(err as Error).message}). Transcript is read-only — tap Fork or start a new chat to continue.`,
+          },
+        ]);
       }
-      if (isMobileWidth()) setLeftOpen(false);
+      if (!opts?.silentFallbackToNew && isMobileWidth()) setLeftOpen(false);
     },
-    [workspace]
+    [workspace, startNewSession]
   );
+
+  // Restore last saved session for workspace (or start fresh) once connected
+  useEffect(() => {
+    if (!connected || sessionId || restoringSessionRef.current) return;
+    restoringSessionRef.current = true;
+    const saved = getSavedSession(workspace);
+    const task = saved ? openConversation(saved, { silentFallbackToNew: true }) : startNewSession(workspace);
+    Promise.resolve(task).finally(() => {
+      restoringSessionRef.current = false;
+    });
+  }, [connected, sessionId, workspace, openConversation, startNewSession]);
 
   const forkConversation = useCallback(
     async (convId: string) => {
@@ -560,7 +652,9 @@ export const App: React.FC = () => {
           cwd: workspace,
         });
         if (sess?.sessionId) {
+          activeSessionIdRef.current = sess.sessionId;
           setSessionId(sess.sessionId);
+          saveActiveSession(workspace, sess.sessionId);
           setMessages([{ id: `fk_${Date.now()}`, kind: "system", text: `Forked from ${convId.slice(0, 8)} → ${sess.sessionId.slice(0, 8)}` }]);
           refreshConversations();
           setRightOpen(true);
@@ -635,7 +729,7 @@ export const App: React.FC = () => {
           setFolderPickerMode("workspace");
           break;
         case "Ctrl+N":
-          startNewSession(workspace);
+          startNewSession(workspace, { clearSaved: true });
           setRightOpen(true);
           break;
         case "Ctrl+I":
@@ -772,10 +866,13 @@ export const App: React.FC = () => {
       if (!sid) {
         const s = await client.request<SessionStatePayload>("session/new", { cwd: workspace });
         sid = s.sessionId;
+        activeSessionIdRef.current = sid;
         setSessionId(sid);
       }
+      saveActiveSession(workspace, sid);
       await client.request("session/prompt", {
         sessionId: sid,
+        cwd: workspace,
         prompt: promptItems,
         checkpointId,
         label: text.slice(0, 60),
@@ -789,6 +886,8 @@ export const App: React.FC = () => {
       setAgentBusy(false);
       activeAgentMsgIdRef.current = null;
       activeThoughtMsgIdRef.current = null;
+      refreshConversations();
+      window.setTimeout(refreshConversations, 2500);
       bridgeApi
         .agyUsage()
         .then((res) => {
@@ -829,7 +928,7 @@ export const App: React.FC = () => {
 
   const handleLocalSlash = (cmd: string): boolean => {
     if (cmd === "clear") {
-      startNewSession(workspace);
+      startNewSession(workspace, { clearSaved: true });
       return true;
     }
     if (cmd === "usage" || cmd === "config") {
@@ -861,7 +960,7 @@ export const App: React.FC = () => {
       contextChips={contextChips}
       checkpoints={checkpoints}
       orchestrator={orchestrator}
-      onNewConversation={() => startNewSession(workspace)}
+      onNewConversation={() => startNewSession(workspace, { clearSaved: true })}
       onChangeModel={(modelId) => {
         setCurrentModelId(modelId);
         if (sessionId) acpRef.current?.request("session/set_model", { sessionId, modelId }).catch(() => {});
@@ -1020,7 +1119,7 @@ export const App: React.FC = () => {
             });
           }}
           onRefreshConversations={refreshConversations}
-          onNewConversation={() => startNewSession(workspace)}
+          onNewConversation={() => startNewSession(workspace, { clearSaved: true })}
           onOpenConversation={openConversation}
           onForkConversation={forkConversation}
           onOpenChangedDiff={openChangedDiff}
@@ -1126,6 +1225,27 @@ export const App: React.FC = () => {
                 <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
                   <div className="panel-header">
                     <span>Conversations</span>
+                    <div style={{ display: "flex", gap: 2 }}>
+                      <button
+                        className="icon-btn"
+                        style={{ width: 22, height: 22 }}
+                        title="Refresh conversations"
+                        onClick={() => refreshConversations()}
+                      >
+                        <RefreshCw size={12} />
+                      </button>
+                      <button
+                        className="icon-btn"
+                        style={{ width: 22, height: 22 }}
+                        title="New conversation (Ctrl+N)"
+                        onClick={() => {
+                          startNewSession(workspace, { clearSaved: true });
+                          setRightOpen(true);
+                        }}
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
                   </div>
                   <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
                     <input

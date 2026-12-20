@@ -51,6 +51,8 @@ declare global {
 const STORAGE_PORT = "agy_ide_bridge_port";
 const STORAGE_TOKEN = "agy_ide_bridge_token";
 const STORAGE_WS = "agy_ide_workspace";
+const STORAGE_LAST_SESSION = "agy_ide_last_session";
+const STORAGE_WS_SESSIONS = "agy_ide_ws_sessions";
 
 export function getBridgeConfig(): { port: number; token: string } {
   const android = window.AndroidBridge;
@@ -79,6 +81,39 @@ export function getSavedWorkspace(): string {
 
 export function saveWorkspace(path: string) {
   localStorage.setItem(STORAGE_WS, path);
+}
+
+export function getSavedSession(workspace: string): string | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_WS_SESSIONS);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (map && typeof map === "object") {
+      if (map[workspace]) return map[workspace];
+      if (Object.keys(map).length === 0) {
+        return localStorage.getItem(STORAGE_LAST_SESSION) || null;
+      }
+      return null;
+    }
+  } catch {}
+  return localStorage.getItem(STORAGE_LAST_SESSION) || null;
+}
+
+export function saveActiveSession(workspace: string, sessionId: string | null) {
+  try {
+    const raw = localStorage.getItem(STORAGE_WS_SESSIONS);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (sessionId) {
+      map[workspace] = sessionId;
+      localStorage.setItem(STORAGE_LAST_SESSION, sessionId);
+    } else {
+      delete map[workspace];
+      localStorage.removeItem(STORAGE_LAST_SESSION);
+    }
+    localStorage.setItem(STORAGE_WS_SESSIONS, JSON.stringify(map));
+  } catch {
+    if (sessionId) localStorage.setItem(STORAGE_LAST_SESSION, sessionId);
+    else localStorage.removeItem(STORAGE_LAST_SESSION);
+  }
 }
 
 function baseUrl() {
@@ -231,10 +266,10 @@ export const bridgeApi = {
 
   agyModels: (refresh = false) =>
     apiFetch<{ models: AgyModel[] }>(`/api/agy/models${refresh ? "?refresh=1" : ""}`),
-  agyConversations: () =>
-    apiFetch<{ raw: string; items: ConversationSummary[] }>("/api/agy/conversations"),
-  agyTranscript: (conversationId: string, max = 120) =>
-    apiFetch<{ id: string; messages: AgentMessageItem[]; totalLines: number; truncated: boolean }>(
+  agyConversations: (limit = 200) =>
+    apiFetch<{ raw: string; items: ConversationSummary[]; total?: number }>(`/api/agy/conversations?limit=${limit}`),
+  agyTranscript: (conversationId: string, max = 150) =>
+    apiFetch<{ id: string; messages: AgentMessageItem[]; totalLines: number; truncated: boolean; missing?: boolean }>(
       `/api/agy/conversations/transcript?id=${encodeURIComponent(conversationId)}&max=${max}`
     ),
   searchWorkspace: (payload: {

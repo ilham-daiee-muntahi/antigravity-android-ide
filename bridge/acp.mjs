@@ -442,40 +442,57 @@ export class AcpBridge {
     return state;
   }
 
-  async listSessions() {
+  async listSessions(cwd) {
     await this.ensureStarted();
     try {
-      return await this._sendRequest("session/list", {});
+      return await this._sendRequest("session/list", cwd ? { cwd } : {});
     } catch {
       return { sessions: Array.from(this.sessions.values()) };
     }
   }
 
-  async loadSession(sessionId, cwd) {
+  async resumeSession(sessionId, cwd, { replay = false } = {}) {
     await this.ensureStarted();
+    const resolvedCwd = cwd || "/storage/emulated/0";
     const params = {
       sessionId,
-      cwd: cwd || "/storage/emulated/0/Code/projects",
+      cwd: resolvedCwd,
       mcpServers: [],
     };
     let result;
-    try {
-      result = await this._sendRequest("session/load", params);
-    } catch {
-      result = await this._sendRequest("session/resume", params);
+    let resumedVia = replay ? "load" : "resume";
+    if (!replay) {
+      try {
+        result = await this._sendRequest("session/resume", params);
+      } catch {
+        resumedVia = "load";
+        result = await this._sendRequest("session/load", params);
+      }
+    } else {
+      try {
+        result = await this._sendRequest("session/load", params);
+      } catch {
+        resumedVia = "resume";
+        result = await this._sendRequest("session/resume", params);
+      }
     }
+    const existing = this.sessions.get(sessionId);
     const state = {
       sessionId,
-      cwd: cwd || "/storage/emulated/0/Code/projects",
-      models: result?.models?.availableModels || this.sessions.get(sessionId)?.models || [],
-      currentModelId: result?.models?.currentModelId || this.sessions.get(sessionId)?.currentModelId || "",
-      modes: result?.modes?.availableModes || this.sessions.get(sessionId)?.modes || [],
-      currentModeId: result?.modes?.currentModeId || "default",
-      commands: this.sessions.get(sessionId)?.commands || [],
-      usage: this.sessions.get(sessionId)?.usage || { used: 0, size: 1048576 },
+      cwd: resolvedCwd,
+      models: result?.models?.availableModels || existing?.models || [],
+      currentModelId: result?.models?.currentModelId || existing?.currentModelId || "",
+      modes: result?.modes?.availableModes || existing?.modes || [],
+      currentModeId: result?.modes?.currentModeId || existing?.currentModeId || "default",
+      commands: existing?.commands || [],
+      usage: existing?.usage || { used: 0, size: 1048576 },
     };
     this.sessions.set(sessionId, state);
-    return state;
+    return { ...state, resumedVia };
+  }
+
+  async loadSession(sessionId, cwd, opts = { replay: true }) {
+    return this.resumeSession(sessionId, cwd, opts);
   }
 
   async forkSession(sessionId, cwd) {
@@ -500,8 +517,11 @@ export class AcpBridge {
     return state;
   }
 
-  async prompt(sessionId, promptItems, checkpointId = "", label = "") {
+  async prompt(sessionId, promptItems, checkpointId = "", label = "", cwd = "") {
     await this.ensureStarted();
+    if (!this.sessions.has(sessionId)) {
+      await this.resumeSession(sessionId, cwd || "/storage/emulated/0", { replay: false });
+    }
     if (checkpointId) {
       this.beginCheckpoint(sessionId, checkpointId, label);
     }
@@ -529,6 +549,9 @@ export class AcpBridge {
 
   async setMode(sessionId, modeId) {
     await this.ensureStarted();
+    if (!this.sessions.has(sessionId)) {
+      await this.resumeSession(sessionId, "/storage/emulated/0", { replay: false }).catch(() => {});
+    }
     const result = await this._sendRequest("session/set_mode", { sessionId, modeId });
     const sess = this.sessions.get(sessionId);
     if (sess) sess.currentModeId = modeId;
@@ -537,6 +560,9 @@ export class AcpBridge {
 
   async setModel(sessionId, modelId) {
     await this.ensureStarted();
+    if (!this.sessions.has(sessionId)) {
+      await this.resumeSession(sessionId, "/storage/emulated/0", { replay: false }).catch(() => {});
+    }
     const result = await this._sendRequest("session/set_model", { sessionId, modelId });
     const sess = this.sessions.get(sessionId);
     if (sess) sess.currentModelId = modelId;

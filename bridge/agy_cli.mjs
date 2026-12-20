@@ -42,16 +42,63 @@ export async function listModels(force = false) {
   return models;
 }
 
-export async function listConversations() {
+export async function listConversations(limit = 200) {
   try {
-    const { stdout } = await execFileAsync(AGY_BIN, ["conversations", "list"], {
+    const { stdout } = await execFileAsync(AGY_BIN, ["conversations", "list", "--limit", "0"], {
       timeout: 15000,
-      maxBuffer: 2 * 1024 * 1024,
+      maxBuffer: 8 * 1024 * 1024,
     });
     const clean = stripAnsi(stdout);
-    return { raw: clean, items: parseConversationsList(clean) };
+    const parsed = parseConversationsList(clean);
+    const filtered = parsed.filter((item) => !(item.size === "0 B" && item.title === "(untitled)"));
+
+    const finalItems = [];
+    let inspectedUntitled = 0;
+    for (const item of filtered) {
+      if (item.title === "(untitled)" && inspectedUntitled < 25) {
+        inspectedUntitled++;
+        const transcriptPath = path.join(BRAIN_DIR, item.id, ".system_generated", "logs", "transcript.jsonl");
+        try {
+          const fh = await fs.open(transcriptPath, "r");
+          let snippet = "";
+          try {
+            const buf = Buffer.alloc(8192);
+            const { bytesRead } = await fh.read(buf, 0, 8192, 0);
+            snippet = buf.subarray(0, bytesRead).toString("utf8");
+          } finally {
+            await fh.close();
+          }
+          for (const line of snippet.split("\n")) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            let obj;
+            try {
+              obj = JSON.parse(trimmed);
+            } catch {
+              continue;
+            }
+            if (obj?.type === "USER_INPUT") {
+              const raw = String(obj.content || "");
+              const m = raw.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
+              const body = (m ? m[1] : raw).trim();
+              const firstLine = body.split("\n").map((l) => l.trim()).find(Boolean) || "";
+              if (firstLine) {
+                item.title = firstLine.length > 72 ? firstLine.slice(0, 72) : firstLine;
+              }
+              break;
+            }
+          }
+        } catch (err) {
+          if (err?.code === "ENOENT") continue;
+        }
+      }
+      finalItems.push(item);
+    }
+
+    const sliced = limit > 0 ? finalItems.slice(0, limit) : finalItems;
+    return { raw: "", items: sliced, total: finalItems.length };
   } catch (err) {
-    return { raw: err.message, items: [], error: err.message };
+    return { raw: err.message, items: [], total: 0, error: err.message };
   }
 }
 
@@ -83,11 +130,19 @@ function parseConversationsList(text) {
   return items;
 }
 
-export async function readConversationTranscript(conversationId, maxItems = 120) {
+export async function readConversationTranscript(conversationId, maxItems = 150) {
   const safeId = path.basename(String(conversationId || "").trim());
   if (!safeId) throw new Error("conversationId required");
   const transcriptPath = path.join(BRAIN_DIR, safeId, ".system_generated", "logs", "transcript.jsonl");
-  const stat = await fs.stat(transcriptPath);
+  let stat;
+  try {
+    stat = await fs.stat(transcriptPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") {
+      return { id: safeId, messages: [], totalLines: 0, truncated: false, missing: true };
+    }
+    throw err;
+  }
   const maxBytes = 2 * 1024 * 1024;
   let text = "";
   let truncated = false;
@@ -376,8 +431,8 @@ export async function generateCommitMessage(cwd) {
   return { message: message || "chore: update project files" };
 }
 
-export async function searchConversationsFullText(query, maxMatches = 30) {
-  const { items } = await listConversations();
+export async function searchConversationsFullText(query, maxMatches = 40) {
+  const { items } = await listConversations(0);
   const q = String(query || "").trim();
   if (!q) return { hits: items.slice(0, maxMatches).map((c) => ({ ...c, matchType: "recent", snippet: "" })) };
 

@@ -445,7 +445,9 @@ async function handleApi(req, res, urlObj) {
   }
 
   if (pathname === "/api/agy/conversations" && method === "GET") {
-    return sendJson(res, 200, await listConversations());
+    const limitParam = urlObj.searchParams.get("limit");
+    const limit = limitParam !== null ? Math.max(0, Number(limitParam)) : 200;
+    return sendJson(res, 200, await listConversations(limit));
   }
 
   if (pathname === "/api/agy/conversations/transcript" && method === "GET") {
@@ -672,16 +674,19 @@ function handleAcpWebSocket(ws) {
           reply(true, await acp.newSession(msg.cwd));
           break;
         case "session/list":
-          reply(true, await acp.listSessions());
+          reply(true, await acp.listSessions(msg.cwd));
+          break;
+        case "session/resume":
+          reply(true, await acp.resumeSession(msg.sessionId, msg.cwd, { replay: Boolean(msg.replay) }));
           break;
         case "session/load":
-          reply(true, await acp.loadSession(msg.sessionId, msg.cwd));
+          reply(true, await acp.loadSession(msg.sessionId, msg.cwd, { replay: msg.replay !== false }));
           break;
         case "session/fork":
           reply(true, await acp.forkSession(msg.sessionId, msg.cwd));
           break;
         case "session/prompt":
-          reply(true, await acp.prompt(msg.sessionId, msg.prompt, msg.checkpointId || "", msg.label || ""));
+          reply(true, await acp.prompt(msg.sessionId, msg.prompt, msg.checkpointId || "", msg.label || "", msg.cwd || ""));
           break;
         case "session/cancel":
           await acp.cancel(msg.sessionId);
