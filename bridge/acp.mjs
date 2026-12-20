@@ -5,8 +5,12 @@ import path from "node:path";
 const AGY_BIN = "/data/data/com.termux/files/usr/bin/agy";
 
 export class AcpBridge {
-  constructor(broadcast) {
+  constructor(broadcast, getDenyRules = async () => []) {
     this.broadcast = broadcast;
+    this.getDenyRules = getDenyRules;
+    this.yoloMode = false;
+    this.yoloPrevMode = null;
+    this.yoloAutoApprovedCount = 0;
     this.proc = null;
     this.stdoutBuf = "";
     this.nextId = 1;
@@ -233,11 +237,36 @@ export class AcpBridge {
 
     if (method === "session/request_permission") {
       const reqId = String(id);
+      const options = Array.isArray(params.options) ? params.options : [];
+      const toolCall = params.toolCall || null;
+      let deniedByRule = "";
+
+      if (this.yoloMode) {
+        const denyRules = await this.getDenyRules().catch(() => []);
+        const match = this.matchDenyRule(toolCall, denyRules);
+        if (!match.matched) {
+          const optionId = this.pickAllowOption(options);
+          this._sendResponse(id, { outcome: { outcome: "selected", optionId } });
+          this.yoloAutoApprovedCount++;
+          this.broadcast({
+            type: "permission_auto_approved",
+            requestId: reqId,
+            sessionId: params.sessionId || "",
+            toolTitle: toolCall?.title || "Tool Call",
+            optionId,
+            count: this.yoloAutoApprovedCount,
+          });
+          return;
+        }
+        deniedByRule = match.rule;
+      }
+
       const payload = {
         requestId: reqId,
         sessionId: params.sessionId || "",
-        toolCall: params.toolCall || null,
-        options: Array.isArray(params.options) ? params.options : [],
+        toolCall,
+        options,
+        ...(deniedByRule ? { deniedByRule } : {}),
       };
       this.pendingPermissions.set(reqId, { jsonRpcId: id, payload });
       this.broadcast({ type: "permission_request", ...payload });
@@ -340,6 +369,70 @@ export class AcpBridge {
     }
 
     this._sendError(id, -32601, `Method not implemented: ${method}`);
+  }
+
+  matchDenyRule(toolCall, denyRules) {
+    if (!Array.isArray(denyRules) || denyRules.length === 0) {
+      return { matched: false, rule: "" };
+    }
+    const rawInputText =
+      typeof toolCall?.rawInput === "string"
+        ? toolCall.rawInput
+        : JSON.stringify(toolCall?.rawInput || "");
+    const haystack = `${toolCall?.title || ""}\n${toolCall?.kind || ""}\n${rawInputText}`.toLowerCase();
+    for (const rawRule of denyRules) {
+      const rule = String(rawRule || "").trim();
+      if (!rule) continue;
+      const wrapped = rule.match(/^(?:command|tool|file|path)\(([\s\S]+)\)$/i);
+      const pattern = (wrapped ? wrapped[1] : rule).trim().toLowerCase();
+      if (pattern && haystack.includes(pattern)) {
+        return { matched: true, rule };
+      }
+    }
+    return { matched: false, rule: "" };
+  }
+
+  pickAllowOption(options = []) {
+    const allow = options.find((o) => /allow|approve|once|always/i.test(o.optionId || o.name || ""));
+    return allow ? allow.optionId : options[0]?.optionId || "allow_once";
+  }
+
+  pickDenyOption(options = []) {
+    const deny = options.find((o) => /reject|deny|cancel/i.test(o.optionId || o.name || ""));
+    return deny ? deny.optionId : "reject_once";
+  }
+
+  async setYoloMode(enabled, sessionId = "") {
+    this.yoloMode = Boolean(enabled);
+    if (this.yoloMode) {
+      const denyRules = await this.getDenyRules().catch(() => []);
+      for (const [reqId, item] of Array.from(this.pendingPermissions.entries())) {
+        const match = this.matchDenyRule(item.payload?.toolCall, denyRules);
+        if (!match.matched) {
+          const chosen = this.pickAllowOption(item.payload?.options || []);
+          if (this.resolvePermission(reqId, chosen)) {
+            this.yoloAutoApprovedCount++;
+          }
+        }
+      }
+      if (sessionId) {
+        const sess = this.sessions.get(sessionId);
+        if (sess && sess.currentModeId && sess.currentModeId !== "accept-edits") {
+          this.yoloPrevMode = sess.currentModeId;
+        }
+        await this.setMode(sessionId, "accept-edits").catch(() => {});
+      }
+    } else if (sessionId && this.yoloPrevMode) {
+      const prev = this.yoloPrevMode;
+      this.yoloPrevMode = null;
+      await this.setMode(sessionId, prev).catch(() => {});
+    }
+    this.broadcast({
+      type: "yolo_state",
+      enabled: this.yoloMode,
+      autoApprovedCount: this.yoloAutoApprovedCount,
+    });
+    return { enabled: this.yoloMode, autoApprovedCount: this.yoloAutoApprovedCount };
   }
 
   resolvePermission(requestId, optionId) {
@@ -606,6 +699,8 @@ export class AcpBridge {
       pendingPermissions: Array.from(this.pendingPermissions.values()).map((p) => p.payload),
       changedFiles: this.listChangedFiles(),
       checkpoints: this.listCheckpoints(),
+      yoloMode: this.yoloMode,
+      yoloAutoApprovedCount: this.yoloAutoApprovedCount,
     };
   }
 

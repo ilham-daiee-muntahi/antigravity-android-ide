@@ -12,6 +12,7 @@ import type {
   DiagnosticItem,
   FsEntry,
   GitStatus,
+  NotificationPrefs,
   OrchestratorConfig,
   PermissionRequest,
   SearchFileGroup,
@@ -34,6 +35,12 @@ export interface AndroidBridgeInterface {
   startVoiceInput(): boolean;
   setSystemBarTheme?(hexColor: string, isLight: boolean): void;
   showNotification?(title: string, body: string): void;
+  showTaskNotification?(channel: string, title: string, body: string, tag: string): void;
+  showPermissionNotification?(requestId: string, title: string, body: string, allowOptionId: string, denyOptionId: string): void;
+  cancelNotification?(tag: string): void;
+  isAppForeground?(): boolean;
+  hasNotificationPermission?(): boolean;
+  requestNotificationPermission?(): void;
   consumeDeepLinkPrompt?(): string;
 }
 
@@ -44,6 +51,8 @@ declare global {
     __agyOnTermuxResult?: (payload: string) => void;
     __agyOnVoiceResult?: (text: string) => void;
     __agyOnDeepLinkPrompt?: (prompt: string) => void;
+    __agyOnVisibilityChange?: (foreground: boolean) => void;
+    __agyOnNotificationPermission?: (granted: boolean) => void;
     __agyHandleBack?: () => boolean;
   }
 }
@@ -53,6 +62,47 @@ const STORAGE_TOKEN = "agy_ide_bridge_token";
 const STORAGE_WS = "agy_ide_workspace";
 const STORAGE_LAST_SESSION = "agy_ide_last_session";
 const STORAGE_WS_SESSIONS = "agy_ide_ws_sessions";
+const STORAGE_NOTIFY_PREFS = "agy_ide_notify_prefs";
+const STORAGE_REMEMBER_YOLO = "agy_ide_remember_yolo";
+const STORAGE_YOLO_ENABLED = "agy_ide_yolo_enabled";
+
+const DEFAULT_NOTIFY_PREFS: NotificationPrefs = {
+  enabled: true,
+  always: false,
+  onComplete: true,
+  onError: true,
+  onPermission: true,
+};
+
+export function getNotificationPrefs(): NotificationPrefs {
+  try {
+    const raw = localStorage.getItem(STORAGE_NOTIFY_PREFS);
+    if (!raw) return { ...DEFAULT_NOTIFY_PREFS };
+    return { ...DEFAULT_NOTIFY_PREFS, ...(JSON.parse(raw) as Partial<NotificationPrefs>) };
+  } catch {
+    return { ...DEFAULT_NOTIFY_PREFS };
+  }
+}
+
+export function saveNotificationPrefs(prefs: NotificationPrefs) {
+  localStorage.setItem(STORAGE_NOTIFY_PREFS, JSON.stringify(prefs));
+}
+
+export function getRememberYolo(): boolean {
+  return localStorage.getItem(STORAGE_REMEMBER_YOLO) === "1";
+}
+
+export function saveRememberYolo(remember: boolean) {
+  localStorage.setItem(STORAGE_REMEMBER_YOLO, remember ? "1" : "0");
+}
+
+export function getSavedYoloEnabled(): boolean {
+  return localStorage.getItem(STORAGE_YOLO_ENABLED) === "1";
+}
+
+export function saveYoloEnabled(enabled: boolean) {
+  localStorage.setItem(STORAGE_YOLO_ENABLED, enabled ? "1" : "0");
+}
 
 export function getBridgeConfig(): { port: number; token: string } {
   const android = window.AndroidBridge;

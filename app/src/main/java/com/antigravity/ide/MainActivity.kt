@@ -5,6 +5,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -42,6 +43,7 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("agy_ide_prefs", Context.MODE_PRIVATE) }
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingDeepLinkPrompt: String = ""
+    @Volatile private var isAppForeground: Boolean = true
 
     private val filePickerLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -71,6 +73,15 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         webView.evaluateJavascript("window.__agyOnVoiceResult && window.__agyOnVoiceResult('$escaped')", null)
                     }
+                }
+            }
+        }
+
+    private val notifPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            runOnUiThread {
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript("window.__agyOnNotificationPermission && window.__agyOnNotificationPermission($granted)", null)
                 }
             }
         }
@@ -195,14 +206,31 @@ class MainActivity : AppCompatActivity() {
 
         if (termuxLauncher.isTermuxInstalled() && !termuxLauncher.hasRunCommandPermission()) {
             permissionLauncher.launch(TermuxBridgeLauncher.PERMISSION_RUN_COMMAND)
+        } else if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !prefs.getBoolean("notif_perm_requested", false)
+        ) {
+            prefs.edit().putBoolean("notif_perm_requested", true).apply()
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
     override fun onResume() {
         super.onResume()
+        isAppForeground = true
         if (::webView.isInitialized) {
+            webView.evaluateJavascript("window.__agyOnVisibilityChange && window.__agyOnVisibilityChange(true)", null)
             webView.evaluateJavascript("window.__agyOnTermuxResult && window.__agyOnTermuxResult('resume')", null)
         }
+    }
+
+    override fun onPause() {
+        isAppForeground = false
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript("window.__agyOnVisibilityChange && window.__agyOnVisibilityChange(false)", null)
+        }
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -234,6 +262,26 @@ class MainActivity : AppCompatActivity() {
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = getSystemService(NotificationManager::class.java)
+            if (mgr.getNotificationChannel("antigravity_tasks") == null) {
+                val ch = NotificationChannel(
+                    "antigravity_tasks",
+                    "Task Completions",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Notifications when Antigravity agent tasks complete or fail."
+                }
+                mgr.createNotificationChannel(ch)
+            }
+            if (mgr.getNotificationChannel("antigravity_permissions") == null) {
+                val ch = NotificationChannel(
+                    "antigravity_permissions",
+                    "Permission Requests",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "Alerts when the agent needs approval to run a tool or command."
+                }
+                mgr.createNotificationChannel(ch)
+            }
             if (mgr.getNotificationChannel("antigravity_automations") == null) {
                 val ch = NotificationChannel(
                     "antigravity_automations",
@@ -245,6 +293,18 @@ class MainActivity : AppCompatActivity() {
                 mgr.createNotificationChannel(ch)
             }
         }
+    }
+
+    private fun createOpenAppIntent(reqCode: Int): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            this,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -355,20 +415,106 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun showNotification(title: String, body: String) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                return
+        fun isAppForeground(): Boolean = isAppForeground
+
+        @JavascriptInterface
+        fun hasNotificationPermission(): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+            return ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        }
+
+        @JavascriptInterface
+        fun requestNotificationPermission() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                runOnUiThread {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
-            val n = NotificationCompat.Builder(this@MainActivity, "antigravity_automations")
+        }
+
+        @JavascriptInterface
+        fun showNotification(title: String, body: String) {
+            showTaskNotification("antigravity_automations", title, body, "")
+        }
+
+        @JavascriptInterface
+        fun showTaskNotification(channel: String, title: String, body: String, tag: String) {
+            if (!hasNotificationPermission()) return
+            val targetChannel = when (channel) {
+                "antigravity_tasks", "antigravity_permissions", "antigravity_automations" -> channel
+                else -> "antigravity_tasks"
+            }
+            val notifId = if (tag.isNotBlank()) tag.hashCode() else (System.currentTimeMillis() and 0x7fffffff).toInt()
+            val builder = NotificationCompat.Builder(this@MainActivity, targetChannel)
                 .setSmallIcon(R.drawable.ic_launcher)
                 .setContentTitle(title.ifBlank { "Antigravity IDE" })
                 .setContentText(body.take(160))
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body.take(500)))
+                .setContentIntent(createOpenAppIntent(notifId))
+                .setAutoCancel(true)
+            if (targetChannel == "antigravity_tasks" || targetChannel == "antigravity_permissions") {
+                builder.priority = NotificationCompat.PRIORITY_HIGH
+            }
+            NotificationManagerCompat.from(this@MainActivity).notify(notifId, builder.build())
+        }
+
+        @JavascriptInterface
+        fun showPermissionNotification(
+            requestId: String,
+            title: String,
+            body: String,
+            allowOptionId: String,
+            denyOptionId: String,
+        ) {
+            if (!hasNotificationPermission()) return
+            val notifId = "perm_$requestId".hashCode()
+            val allowId = allowOptionId.ifBlank { "allow_once" }
+            val denyId = denyOptionId.ifBlank { "reject_once" }
+
+            val allowIntent = Intent(this@MainActivity, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_PERMISSION_REPLY
+                putExtra(NotificationActionReceiver.EXTRA_REQUEST_ID, requestId)
+                putExtra(NotificationActionReceiver.EXTRA_OPTION_ID, allowId)
+                putExtra(NotificationActionReceiver.EXTRA_NOTIF_ID, notifId)
+            }
+            val denyIntent = Intent(this@MainActivity, NotificationActionReceiver::class.java).apply {
+                action = NotificationActionReceiver.ACTION_PERMISSION_REPLY
+                putExtra(NotificationActionReceiver.EXTRA_REQUEST_ID, requestId)
+                putExtra(NotificationActionReceiver.EXTRA_OPTION_ID, denyId)
+                putExtra(NotificationActionReceiver.EXTRA_NOTIF_ID, notifId)
+            }
+            val allowPending = PendingIntent.getBroadcast(
+                this@MainActivity,
+                notifId * 3 + 1,
+                allowIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val denyPending = PendingIntent.getBroadcast(
+                this@MainActivity,
+                notifId * 3 + 2,
+                denyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val n = NotificationCompat.Builder(this@MainActivity, "antigravity_permissions")
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle(title.ifBlank { "Permission Required" })
+                .setContentText(body.take(160))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body.take(500)))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(createOpenAppIntent(notifId))
+                .addAction(0, "Allow", allowPending)
+                .addAction(0, "Deny", denyPending)
                 .setAutoCancel(true)
                 .build()
-            NotificationManagerCompat.from(this@MainActivity).notify((System.currentTimeMillis() and 0x7fffffff).toInt(), n)
+            NotificationManagerCompat.from(this@MainActivity).notify(notifId, n)
+        }
+
+        @JavascriptInterface
+        fun cancelNotification(tag: String) {
+            if (tag.isNotBlank()) {
+                NotificationManagerCompat.from(this@MainActivity).cancel(tag.hashCode())
+            }
         }
 
         @JavascriptInterface

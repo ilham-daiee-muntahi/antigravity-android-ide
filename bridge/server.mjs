@@ -91,15 +91,133 @@ function parseArgs(argv) {
 
 const config = parseArgs(process.argv);
 const acpClients = new Set();
+const TERMUX_NOTIFY_BIN = "/data/data/com.termux/files/usr/bin/termux-notification";
+const TERMUX_NOTIFY_REMOVE_BIN = "/data/data/com.termux/files/usr/bin/termux-notification-remove";
 
-function broadcastAcp(event) {
+let notifyPrefs = {
+  enabled: true,
+  always: false,
+  onComplete: true,
+  onError: true,
+  onPermission: true,
+};
+const pendingNotifyFallbacks = new Map(); // notifId -> { timer, tag }
+const termuxNotifIds = new Set();
+
+function broadcastRaw(event) {
   const text = JSON.stringify(event);
   for (const ws of acpClients) {
     if (!ws.closed) ws.send(text);
   }
 }
 
-const acp = new AcpBridge(broadcastAcp);
+function shSingleQuote(s) {
+  return "'" + String(s ?? "").replace(/'/g, "'\\''") + "'";
+}
+
+function emitNotification({ kind, title, body, requestId = "", allowOptionId = "", denyOptionId = "", tag = "" }) {
+  const notifId = `n_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const effectiveTag = tag || notifId;
+  broadcastRaw({ type: "notify_event", notifId, kind, title, body, requestId, allowOptionId, denyOptionId, tag: effectiveTag });
+
+  const kindAllowed =
+    kind === "permission_request"
+      ? notifyPrefs.onPermission
+      : kind === "task_error"
+        ? notifyPrefs.onError
+        : kind === "task_completed" || kind === "automation_finished"
+          ? notifyPrefs.onComplete
+          : true;
+
+  let anyForeground = false;
+  for (const ws of acpClients) {
+    if (!ws.closed && ws.isForeground) {
+      anyForeground = true;
+      break;
+    }
+  }
+  const shouldFallback = notifyPrefs.enabled && kindAllowed && (notifyPrefs.always || !anyForeground);
+  if (!shouldFallback) return;
+
+  const timer = setTimeout(() => {
+    pendingNotifyFallbacks.delete(notifId);
+    const args = [
+      "--id",
+      effectiveTag,
+      "--title",
+      String(title || "Antigravity IDE").slice(0, 120),
+      "--content",
+      String(body || "").slice(0, 400),
+      "--action",
+      "am start -n com.antigravity.ide/.MainActivity",
+    ];
+    if (kind === "permission_request" && requestId) {
+      const authHeader = config.token ? ` -H ${shSingleQuote(`Authorization: Bearer ${config.token}`)}` : "";
+      const url = `http://127.0.0.1:${config.port}/api/permissions/reply`;
+      const allowBody = JSON.stringify({ requestId, optionId: allowOptionId || "allow_once" });
+      const denyBody = JSON.stringify({ requestId, optionId: denyOptionId || "reject_once" });
+      args.push(
+        "--button1",
+        "Allow",
+        "--button1-action",
+        `curl -s -X POST -H 'Content-Type: application/json'${authHeader} -d ${shSingleQuote(allowBody)} ${shSingleQuote(url)}`
+      );
+      args.push(
+        "--button2",
+        "Deny",
+        "--button2-action",
+        `curl -s -X POST -H 'Content-Type: application/json'${authHeader} -d ${shSingleQuote(denyBody)} ${shSingleQuote(url)}`
+      );
+    }
+    termuxNotifIds.add(effectiveTag);
+    execFile(TERMUX_NOTIFY_BIN, args, { timeout: 5000 }, () => {});
+  }, 1800);
+  pendingNotifyFallbacks.set(notifId, { timer, tag: effectiveTag });
+}
+
+function cancelNotificationFallback(tag) {
+  for (const [nId, entry] of Array.from(pendingNotifyFallbacks.entries())) {
+    if (entry.tag === tag) {
+      clearTimeout(entry.timer);
+      pendingNotifyFallbacks.delete(nId);
+    }
+  }
+  if (termuxNotifIds.has(tag)) {
+    termuxNotifIds.delete(tag);
+    execFile(TERMUX_NOTIFY_REMOVE_BIN, [tag], { timeout: 3000 }, () => {});
+  }
+}
+
+function broadcastAcp(event) {
+  broadcastRaw(event);
+  if (event.type === "permission_request") {
+    const opts = Array.isArray(event.options) ? event.options : [];
+    const allowOpt = acp.pickAllowOption(opts);
+    const denyOpt = acp.pickDenyOption(opts);
+    const ruleNote = event.deniedByRule ? ` (Deny rule: ${event.deniedByRule})` : "";
+    emitNotification({
+      kind: "permission_request",
+      title: `Permission Required${ruleNote}`,
+      body: event.toolCall?.title || "Agent requested tool execution.",
+      requestId: event.requestId,
+      allowOptionId: allowOpt,
+      denyOptionId: denyOpt,
+      tag: `perm_${event.requestId}`,
+    });
+  } else if (event.type === "permission_resolved") {
+    cancelNotificationFallback(`perm_${event.requestId}`);
+  } else if (event.type === "automation_finished") {
+    const a = event.automation || {};
+    emitNotification({
+      kind: "automation_finished",
+      title: `Automation: ${a.name || "Done"} (${a.lastStatus || "ok"})`,
+      body: String(a.lastOutput || "Finished.").slice(0, 200),
+      tag: `auto_${a.id || Date.now()}`,
+    });
+  }
+}
+
+const acp = new AcpBridge(broadcastAcp, async () => (await getSecuritySettings()).deny);
 const automations = createAutomationManager(broadcastAcp);
 automations.startTicker();
 
@@ -591,6 +709,21 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, await runInlineEdit(body));
   }
 
+  if (pathname === "/api/permissions/reply" && method === "POST") {
+    const body = await readBody(req);
+    const resolved = acp.resolvePermission(body.requestId, body.optionId);
+    return sendJson(res, 200, { ok: true, resolved });
+  }
+
+  if (pathname === "/api/yolo" && method === "GET") {
+    return sendJson(res, 200, { enabled: acp.yoloMode, autoApprovedCount: acp.yoloAutoApprovedCount });
+  }
+
+  if (pathname === "/api/yolo" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await acp.setYoloMode(Boolean(body.enabled), body.sessionId || ""));
+  }
+
   if (pathname === "/api/agy/state" && method === "GET") {
     return sendJson(res, 200, acp.getState());
   }
@@ -650,6 +783,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 function handleAcpWebSocket(ws) {
+  ws.isForeground = true;
   acpClients.add(ws);
   ws.sendJson({ type: "acp_state", ...acp.getState() });
 
@@ -686,8 +820,47 @@ function handleAcpWebSocket(ws) {
           reply(true, await acp.forkSession(msg.sessionId, msg.cwd));
           break;
         case "session/prompt":
-          reply(true, await acp.prompt(msg.sessionId, msg.prompt, msg.checkpointId || "", msg.label || "", msg.cwd || ""));
+          try {
+            const resPrompt = await acp.prompt(msg.sessionId, msg.prompt, msg.checkpointId || "", msg.label || "", msg.cwd || "");
+            emitNotification({
+              kind: "task_completed",
+              title: "Task Completed",
+              body: msg.label ? `Finished: ${msg.label}` : "Agent finished responding.",
+              tag: `task_${msg.sessionId || "main"}`,
+            });
+            reply(true, resPrompt);
+          } catch (promptErr) {
+            emitNotification({
+              kind: "task_error",
+              title: "Task Failed",
+              body: promptErr.message || String(promptErr),
+              tag: `err_${msg.sessionId || "main"}`,
+            });
+            throw promptErr;
+          }
           break;
+        case "yolo/set":
+          reply(true, await acp.setYoloMode(Boolean(msg.enabled), msg.sessionId || ""));
+          break;
+        case "client/visibility":
+          ws.isForeground = Boolean(msg.foreground);
+          reply(true, { ok: true });
+          break;
+        case "client/notify_prefs":
+          if (msg.prefs && typeof msg.prefs === "object") {
+            notifyPrefs = { ...notifyPrefs, ...msg.prefs };
+          }
+          reply(true, notifyPrefs);
+          break;
+        case "notify/ack": {
+          const entry = pendingNotifyFallbacks.get(msg.notifId);
+          if (entry) {
+            clearTimeout(entry.timer);
+            pendingNotifyFallbacks.delete(msg.notifId);
+          }
+          if (reqId) reply(true, { ok: true });
+          break;
+        }
         case "session/cancel":
           await acp.cancel(msg.sessionId);
           reply(true, { ok: true });

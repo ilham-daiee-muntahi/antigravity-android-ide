@@ -20,10 +20,16 @@ import {
   AcpSocketClient,
   bridgeApi,
   getBridgeConfig,
+  getNotificationPrefs,
+  getRememberYolo,
   getSavedSession,
   getSavedWorkspace,
+  getSavedYoloEnabled,
   saveActiveSession,
+  saveNotificationPrefs,
+  saveRememberYolo,
   saveWorkspace,
+  saveYoloEnabled,
   type SessionStatePayload,
 } from "./lib/bridge";
 import { eventToCombo } from "./lib/shortcuts";
@@ -42,6 +48,7 @@ import type {
   GitStatus,
   ImageAttachment,
   LayoutMode,
+  NotificationPrefs,
   OrchestratorConfig,
   PermissionRequest,
   SlashCommand,
@@ -128,6 +135,14 @@ export const App: React.FC = () => {
   const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [contextChips, setContextChips] = useState<ContextChip[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [yoloMode, setYoloMode] = useState(false);
+  const [yoloAutoApprovedCount, setYoloAutoApprovedCount] = useState(0);
+  const [rememberYolo, setRememberYolo] = useState<boolean>(getRememberYolo);
+  const [notifyPrefs, setNotifyPrefs] = useState<NotificationPrefs>(getNotificationPrefs);
+
+  const isForegroundRef = useRef(true);
+  const notifyPrefsRef = useRef<NotificationPrefs>(notifyPrefs);
+  notifyPrefsRef.current = notifyPrefs;
 
   const getSelectionRef = useRef<(() => { filePath: string; text: string; from: number; to: number } | null) | null>(null);
   const termSenderRef = useRef<((data: string) => void) | null>(null);
@@ -226,6 +241,25 @@ export const App: React.FC = () => {
           if (Array.isArray(ev.checkpoints)) {
             setCheckpoints(ev.checkpoints as CheckpointInfo[]);
           }
+          if (typeof ev.yoloMode === "boolean") {
+            setYoloMode(ev.yoloMode);
+          }
+          if (typeof ev.yoloAutoApprovedCount === "number") {
+            setYoloAutoApprovedCount(ev.yoloAutoApprovedCount);
+          }
+          return;
+        }
+        if (type === "yolo_state") {
+          setYoloMode(Boolean(ev.enabled));
+          if (typeof ev.autoApprovedCount === "number") {
+            setYoloAutoApprovedCount(ev.autoApprovedCount);
+          }
+          return;
+        }
+        if (type === "permission_auto_approved") {
+          if (typeof ev.count === "number") {
+            setYoloAutoApprovedCount(ev.count);
+          }
           return;
         }
         if (type === "checkpoints_update") {
@@ -253,12 +287,44 @@ export const App: React.FC = () => {
           setExplorerTick((t) => t + 1);
           return;
         }
+        if (type === "notify_event") {
+          const notifId = String(ev.notifId || "");
+          if (notifId) {
+            acpRef.current?.request("notify/ack", { notifId }).catch(() => {});
+          }
+          const prefs = notifyPrefsRef.current;
+          const kind = String(ev.kind || "");
+          const kindAllowed =
+            kind === "permission_request"
+              ? prefs.onPermission
+              : kind === "task_error"
+                ? prefs.onError
+                : kind === "task_completed" || kind === "automation_finished"
+                  ? prefs.onComplete
+                  : true;
+          const nativeFg = window.AndroidBridge?.isAppForeground?.();
+          const inForeground = typeof nativeFg === "boolean" ? nativeFg : isForegroundRef.current;
+          if (!prefs.enabled || !kindAllowed || (!prefs.always && inForeground)) {
+            return;
+          }
+          const title = String(ev.title || "Antigravity IDE");
+          const body = String(ev.body || "");
+          const tag = String(ev.tag || notifId);
+          if (kind === "permission_request") {
+            window.AndroidBridge?.showPermissionNotification?.(
+              String(ev.requestId || ""),
+              title,
+              body,
+              String(ev.allowOptionId || "allow_once"),
+              String(ev.denyOptionId || "reject_once")
+            );
+          } else {
+            const channel = kind === "automation_finished" ? "antigravity_automations" : "antigravity_tasks";
+            window.AndroidBridge?.showTaskNotification?.(channel, title, body, tag);
+          }
+          return;
+        }
         if (type === "automation_finished") {
-          const a = (ev.automation || {}) as { name?: string; lastStatus?: string; lastOutput?: string };
-          window.AndroidBridge?.showNotification?.(
-            `Automation: ${a.name || "Done"} (${a.lastStatus || "ok"})`,
-            String(a.lastOutput || "Finished.").slice(0, 200)
-          );
           return;
         }
         if (type === "permission_request") {
@@ -268,6 +334,7 @@ export const App: React.FC = () => {
         }
         if (type === "permission_resolved") {
           const reqId = String(ev.requestId || "");
+          window.AndroidBridge?.cancelNotification?.(`perm_${reqId}`);
           setPermissions((prev) => prev.filter((p) => p.requestId !== reqId));
           return;
         }
@@ -406,9 +473,27 @@ export const App: React.FC = () => {
     };
   }, [triggerTermuxStart]);
 
+  // Track visibility & sync notification/YOLO preferences with bridge
+  useEffect(() => {
+    const syncVisibility = (fg: boolean) => {
+      isForegroundRef.current = fg;
+      acpRef.current?.request("client/visibility", { foreground: fg }).catch(() => {});
+    };
+    window.__agyOnVisibilityChange = syncVisibility;
+    const onVisChange = () => syncVisibility(!document.hidden);
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
+  }, []);
+
   // Load models/orchestrator/conversations/usage once connected
   useEffect(() => {
     if (!connected) return;
+    acpRef.current?.request("client/visibility", { foreground: isForegroundRef.current }).catch(() => {});
+    acpRef.current?.request("client/notify_prefs", { prefs: notifyPrefsRef.current }).catch(() => {});
+    const initialYolo = getRememberYolo() && getSavedYoloEnabled();
+    acpRef.current?.request("yolo/set", { enabled: initialYolo, sessionId: activeSessionIdRef.current || "" }).catch(() => {});
     refreshConversations();
     bridgeApi
       .agyOrchestrator()
@@ -943,6 +1028,15 @@ export const App: React.FC = () => {
     return false;
   };
 
+  const handleToggleYolo = useCallback((nextEnabled?: boolean) => {
+    setYoloMode((prev) => {
+      const target = typeof nextEnabled === "boolean" ? nextEnabled : !prev;
+      saveYoloEnabled(target);
+      acpRef.current?.request("yolo/set", { enabled: target, sessionId: activeSessionIdRef.current || "" }).catch(() => {});
+      return target;
+    });
+  }, []);
+
   const agentNode = (
     <AgentPanel
       workspace={workspace}
@@ -960,6 +1054,9 @@ export const App: React.FC = () => {
       contextChips={contextChips}
       checkpoints={checkpoints}
       orchestrator={orchestrator}
+      yoloMode={yoloMode}
+      yoloAutoApprovedCount={yoloAutoApprovedCount}
+      onToggleYolo={() => handleToggleYolo()}
       onNewConversation={() => startNewSession(workspace, { clearSaved: true })}
       onChangeModel={(modelId) => {
         setCurrentModelId(modelId);
@@ -1532,6 +1629,20 @@ export const App: React.FC = () => {
         fontSize={fontSize}
         wordWrap={wordWrap}
         showTouchBar={showTouchBar}
+        yoloMode={yoloMode}
+        rememberYolo={rememberYolo}
+        notifyPrefs={notifyPrefs}
+        onToggleYolo={(enabled) => handleToggleYolo(enabled)}
+        onChangeRememberYolo={(v) => {
+          setRememberYolo(v);
+          saveRememberYolo(v);
+          if (!v) saveYoloEnabled(false);
+        }}
+        onChangeNotifyPrefs={(next) => {
+          setNotifyPrefs(next);
+          saveNotificationPrefs(next);
+          acpRef.current?.request("client/notify_prefs", { prefs: next }).catch(() => {});
+        }}
         onChangeTheme={setThemeId}
         onChangeLayoutMode={(mode) => {
           setLayoutMode(mode);

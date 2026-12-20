@@ -83,6 +83,15 @@ export interface PermissionRequest {
   sessionId: string;
   toolCall?: { title?: string; kind?: string; rawInput?: unknown };
   options: PermissionOption[];
+  deniedByRule?: string;
+}
+
+export interface NotificationPrefs {
+  enabled: boolean;
+  always: boolean;
+  onComplete: boolean;
+  onError: boolean;
+  onPermission: boolean;
 }
 
 export interface AgentMessageItem {

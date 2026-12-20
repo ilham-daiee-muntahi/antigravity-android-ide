@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Palette, Plus, RefreshCw, Save, Search, Shield, Terminal, Trash2, X } from "lucide-react";
 import { bridgeApi, getBridgeConfig, saveBridgeConfig } from "../lib/bridge";
 import { IDE_THEMES } from "../lib/themes";
-import type { BridgeConnState, LayoutMode, SecuritySettings } from "../types";
+import type { BridgeConnState, LayoutMode, NotificationPrefs, SecuritySettings } from "../types";
 
 export type SettingsTab = "bridge" | "security" | "themes" | "editor" | "cli" | "usage";
 
@@ -15,6 +15,12 @@ interface Props {
   fontSize: number;
   wordWrap: boolean;
   showTouchBar: boolean;
+  yoloMode: boolean;
+  rememberYolo: boolean;
+  notifyPrefs: NotificationPrefs;
+  onToggleYolo: (enabled: boolean) => void;
+  onChangeRememberYolo: (v: boolean) => void;
+  onChangeNotifyPrefs: (next: NotificationPrefs) => void;
   onChangeTheme: (id: string) => void;
   onChangeLayoutMode: (mode: LayoutMode) => void;
   onChangeFontSize: (n: number) => void;
@@ -33,6 +39,12 @@ export const SettingsModal: React.FC<Props> = ({
   fontSize,
   wordWrap,
   showTouchBar,
+  yoloMode,
+  rememberYolo,
+  notifyPrefs,
+  onToggleYolo,
+  onChangeRememberYolo,
+  onChangeNotifyPrefs,
   onChangeTheme,
   onChangeLayoutMode,
   onChangeFontSize,
@@ -216,6 +228,98 @@ export const SettingsModal: React.FC<Props> = ({
                 />
                 Allow Non-Workspace File Access
               </label>
+
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--amber)", marginTop: 4 }}>Guarded YOLO Mode</div>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={yoloMode}
+                  onChange={(e) => onToggleYolo(e.target.checked)}
+                />
+                Auto-approve all tools except Deny Rules below
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={rememberYolo}
+                  onChange={(e) => onChangeRememberYolo(e.target.checked)}
+                />
+                Remember YOLO across app restarts (resets OFF by default)
+              </label>
+
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--accent)", marginTop: 4 }}>Notifications</div>
+              {android?.isAndroidApp() && (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  <span style={{ fontSize: 11.5, color: android.hasNotificationPermission?.() ? "var(--green)" : "var(--amber)" }}>
+                    Android permission: {android.hasNotificationPermission?.() ? "Granted" : "Not granted"}
+                  </span>
+                  {!android.hasNotificationPermission?.() && (
+                    <button
+                      className="btn btn-primary"
+                      style={{ padding: "2px 8px", fontSize: 11 }}
+                      onClick={() => android.requestNotificationPermission?.()}
+                    >
+                      Grant Permission
+                    </button>
+                  )}
+                  <button
+                    className="btn"
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    onClick={() =>
+                      android.showTaskNotification?.(
+                        "antigravity_tasks",
+                        "Antigravity IDE",
+                        "Test notification delivered successfully.",
+                        "test_notif"
+                      )
+                    }
+                  >
+                    Test Notification
+                  </button>
+                </div>
+              )}
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={notifyPrefs.enabled}
+                  onChange={(e) => onChangeNotifyPrefs({ ...notifyPrefs, enabled: e.target.checked })}
+                />
+                Enable Notifications
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={notifyPrefs.always}
+                  onChange={(e) => onChangeNotifyPrefs({ ...notifyPrefs, always: e.target.checked })}
+                />
+                Notify even when app is open
+              </label>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", fontSize: 12 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  <input
+                    type="checkbox"
+                    checked={notifyPrefs.onComplete}
+                    onChange={(e) => onChangeNotifyPrefs({ ...notifyPrefs, onComplete: e.target.checked })}
+                  />
+                  Completions
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  <input
+                    type="checkbox"
+                    checked={notifyPrefs.onError}
+                    onChange={(e) => onChangeNotifyPrefs({ ...notifyPrefs, onError: e.target.checked })}
+                  />
+                  Errors
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  <input
+                    type="checkbox"
+                    checked={notifyPrefs.onPermission}
+                    onChange={(e) => onChangeNotifyPrefs({ ...notifyPrefs, onPermission: e.target.checked })}
+                  />
+                  Permissions
+                </label>
+              </div>
 
               <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--green)" }}>Allow Rules ({sec.allow.length})</div>
               <div style={{ display: "flex", gap: 4 }}>

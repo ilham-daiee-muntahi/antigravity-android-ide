@@ -23,6 +23,7 @@ import {
   Terminal,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
 import { ThemedSelect } from "./ThemedSelect";
@@ -54,6 +55,9 @@ interface Props {
   contextChips: ContextChip[];
   checkpoints: CheckpointInfo[];
   orchestrator: OrchestratorConfig;
+  yoloMode: boolean;
+  yoloAutoApprovedCount: number;
+  onToggleYolo: () => void;
   onNewConversation: () => void;
   onChangeModel: (modelId: string) => void;
   onChangeOrchestrator: (next: Partial<OrchestratorConfig>) => void;
@@ -122,6 +126,9 @@ export const AgentPanel: React.FC<Props> = ({
   contextChips,
   checkpoints,
   orchestrator,
+  yoloMode,
+  yoloAutoApprovedCount,
+  onToggleYolo,
   onNewConversation,
   onChangeModel,
   onChangeOrchestrator,
@@ -449,6 +456,15 @@ export const AgentPanel: React.FC<Props> = ({
           <GitBranch size={11} />
           <span>Orchestrator</span>
         </button>
+        <button
+          type="button"
+          className={`yolo-pill ${yoloMode ? "active" : ""}`}
+          title="Guarded YOLO Mode: auto-approves all tools except deny rules in Settings"
+          onClick={onToggleYolo}
+        >
+          <Zap size={11} />
+          <span>YOLO{yoloMode && yoloAutoApprovedCount > 0 ? ` (${yoloAutoApprovedCount})` : ""}</span>
+        </button>
         <div style={{ minWidth: 88, maxWidth: 132 }}>
           <ThemedSelect
             value={currentModeId}
@@ -731,6 +747,11 @@ export const AgentPanel: React.FC<Props> = ({
           <div style={{ fontSize: 11.5, color: "var(--text)" }}>
             {activePerm.toolCall?.title || "Agent requested tool execution."}
           </div>
+          {activePerm.deniedByRule && (
+            <div style={{ fontSize: 11, color: "var(--red)", fontWeight: 500 }}>
+              Deny rule matched: {activePerm.deniedByRule}
+            </div>
+          )}
           {activePerm.toolCall?.rawInput !== undefined && (
             <div className="perm-dock-args">
               {typeof activePerm.toolCall.rawInput === "string"
