@@ -5,8 +5,6 @@ Android IDE replicating the Windows/Linux **Google Antigravity IDE** workbench a
 ## Features
 
 ### IDE Workbench
-- **20 Popular VS Code Color Themes**: Live-switchable **Themes** tab in Settings (16 Dark + 4 Light including Antigravity Dark, Dark+, One Dark Pro, Dracula, Tokyo Night, Catppuccin Mocha/Macchiato/Latte, GitHub Dark/Dimmed/Light, Nord, Monokai Pro, Gruvbox Dark, Night Owl, Ayu Mirage, Solarized Dark/Light, One Light) synced across UI chrome, CodeMirror 6 syntax, `xterm.js`, and Android status/navigation bars.
-- **Custom Themed Dropdowns**: Portal-based `<ThemedSelect>` popovers replace all native Android `<select>` dialogs with searchable, dark/light theme-aware menus.
 - **Antigravity Layout**: Activity Bar, collapsible Explorer, multi-tab **CodeMirror 6** editor, Bottom `xterm.js` Terminal (`bash`, live `agy` TUI, `Problems`, `Quota`), and Right Agent Panel.
 - **Responsive Android Ergonomics**: Full multi-pane desktop layout in landscape/tablet; slide-over drawers + scrollable touch shortcut bar in portrait; hardware keyboard shortcut interception.
 - **Editor Power-Ups**:
@@ -17,6 +15,7 @@ Android IDE replicating the Windows/Linux **Google Antigravity IDE** workbench a
 - **Global Search & Replace (`Ctrl+Shift+F`)**: Workspace-wide search powered by `ripgrep` (`rg`) with regex, case-sensitivity, include globs, jump-to-line, per-file Replace, and Replace All.
 - **Problems Panel & Fix with Agent**: Auto-detects `tsc`, `cargo check`, `go vet`, `python3 -m compileall`, or custom commands; parses clickable `file:line:col` diagnostics with one-tap **Fix** and **Fix All**.
 - **Git Source Control**: Branch switcher, staged/unstaged/untracked diffs, stage/unstage/discard, commit, pull, and push.
+- **Color Themes & Custom Controls**: Includes 20 popular VS Code dark/light themes (synced to editor, terminal, and Android system bars) and themed dropdown pickers.
 
 ### Agent Panel & Mission Control
 - **Clean Scrolling & De-crowded UI**:
