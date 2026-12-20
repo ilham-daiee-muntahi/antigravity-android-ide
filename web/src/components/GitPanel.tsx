@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Check, GitBranch, Minus, Plus, RefreshCw, Undo2 } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
+import { ThemedSelect } from "./ThemedSelect";
 import type { GitStatus } from "../types";
 
 interface Props {
@@ -92,17 +93,20 @@ export const GitPanel: React.FC<Props> = ({ workspace, connected, onStatusChange
           <>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <GitBranch size={13} color="var(--accent)" />
-              <select
-                className="select"
-                value={status.branch || ""}
-                onChange={(e) => runAction(() => bridgeApi.gitCheckout(workspace, e.target.value))}
-                disabled={busy}
-              >
-                {branches.length === 0 && <option value={status.branch || "main"}>{status.branch || "main"}</option>}
-                {branches.map((b) => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-              </select>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <ThemedSelect
+                  value={status.branch || ""}
+                  searchable
+                  disabled={busy}
+                  placeholder="main"
+                  options={
+                    branches.length === 0
+                      ? [{ value: status.branch || "main", label: status.branch || "main" }]
+                      : branches.map((b) => ({ value: b, label: b }))
+                  }
+                  onChange={(branch) => runAction(() => bridgeApi.gitCheckout(workspace, branch))}
+                />
+              </div>
             </div>
 
             <textarea

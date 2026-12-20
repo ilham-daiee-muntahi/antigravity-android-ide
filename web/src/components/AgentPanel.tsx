@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
+import { ThemedSelect } from "./ThemedSelect";
 import type {
   AgentMessageItem,
   AgyModel,
@@ -306,38 +307,40 @@ export const AgentPanel: React.FC<Props> = ({
       </div>
 
       <div className="agent-toolbar">
-        <div style={{ display: "flex", alignItems: "center", gap: 4, flex: 1, minWidth: 120 }}>
-          <Cpu size={12} color="var(--text-muted)" />
-          <select
-            className="select"
-            style={{ padding: "3px 6px", fontSize: 11.5 }}
+        <div style={{ flex: 1, minWidth: 120 }}>
+          <ThemedSelect
             value={currentModelId}
-            onChange={(e) => onChangeModel(e.target.value)}
-          >
-            {models.length === 0 && <option value="">Default Model</option>}
-            {models.map((m) => {
-              const id = m.modelId || m.id || m.name;
-              return (
-                <option key={id} value={id}>
-                  {m.name}
-                </option>
-              );
-            })}
-          </select>
+            searchable
+            icon={<Cpu size={12} color="var(--text-muted)" />}
+            placeholder="Default Model"
+            options={
+              models.length === 0
+                ? [{ value: "", label: "Default Model" }]
+                : models.map((m) => ({
+                    value: m.modelId || m.id || m.name,
+                    label: m.name,
+                  }))
+            }
+            onChange={onChangeModel}
+          />
         </div>
-        <select
-          className="select"
-          style={{ width: "auto", minWidth: 96, padding: "3px 6px", fontSize: 11.5 }}
-          value={currentModeId}
-          onChange={(e) => onChangeMode(e.target.value)}
-        >
-          {modes.length === 0 && <option value="default">Default</option>}
-          {modes.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.name}
-            </option>
-          ))}
-        </select>
+        <div style={{ minWidth: 96, maxWidth: 140 }}>
+          <ThemedSelect
+            value={currentModeId}
+            align="right"
+            placeholder="Default"
+            options={
+              modes.length === 0
+                ? [{ value: "default", label: "Default" }]
+                : modes.map((m) => ({
+                    value: m.id,
+                    label: m.name,
+                    description: m.description,
+                  }))
+            }
+            onChange={onChangeMode}
+          />
+        </div>
       </div>
 
       <div className="agent-scroll-wrap">
