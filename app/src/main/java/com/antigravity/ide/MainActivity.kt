@@ -13,10 +13,13 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : AppCompatActivity() {
@@ -41,13 +44,15 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        WindowCompat.setDecorFitsSystemWindows(window, true)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.parseColor("#111114")
         window.navigationBarColor = Color.parseColor("#111114")
 
         termuxLauncher = TermuxBridgeLauncher(this)
 
         val assetLoader = WebViewAssetLoader.Builder()
+            .setHttpAllowed(true)
+            .setDomain("localhost")
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
@@ -69,14 +74,43 @@ class MainActivity : AppCompatActivity() {
                     view: WebView,
                     request: WebResourceRequest,
                 ): WebResourceResponse? {
-                    return assetLoader.shouldInterceptRequest(request.url)
+                    val uri = request.url
+                    return if (uri.host == "localhost" && (uri.port == -1 || uri.port == 80)) {
+                        assetLoader.shouldInterceptRequest(uri)
+                    } else {
+                        null
+                    }
                 }
             }
             addJavascriptInterface(JsBridge(), "AndroidBridge")
         }
 
-        setContentView(webView)
-        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#111114"))
+            addView(
+                webView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+                    or WindowInsetsCompat.Type.displayCutout()
+                    or WindowInsetsCompat.Type.ime(),
+            )
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        WindowCompat.getInsetsController(window, root).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
+        setContentView(root)
+        webView.loadUrl("http://localhost/assets/www/index.html")
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -92,6 +126,13 @@ class MainActivity : AppCompatActivity() {
 
         if (termuxLauncher.isTermuxInstalled() && !termuxLauncher.hasRunCommandPermission()) {
             permissionLauncher.launch(TermuxBridgeLauncher.PERMISSION_RUN_COMMAND)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript("window.__agyOnTermuxResult && window.__agyOnTermuxResult('resume')", null)
         }
     }
 

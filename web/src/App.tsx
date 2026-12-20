@@ -475,8 +475,22 @@ export const App: React.FC = () => {
     window.addEventListener("keydown", onKeyDown);
     window.__agyDispatchShortcut = dispatchShortcut;
     window.__agyOnTermuxResult = (payload: string) => {
-      setBridgeNote(`Termux: ${payload}`);
-      setTimeout(() => acpRef.current?.connect(), 600);
+      if (payload === "resume") {
+        acpRef.current?.connect();
+        return;
+      }
+      if (payload === "exit=0") {
+        setBridgeNote("Bridge running in Termux; connecting...");
+      } else {
+        setBridgeNote(`Termux: ${payload}`);
+      }
+      bridgeApi
+        .health()
+        .then(() => acpRef.current?.connect())
+        .catch((err) => {
+          setBridgeNote(`Bridge unreachable (${(err as Error).message}). Tap Wake Termux.`);
+          acpRef.current?.connect();
+        });
     };
     window.__agyHandleBack = () => {
       if (paletteOpen || settingsOpen || inlineAiOpen) {

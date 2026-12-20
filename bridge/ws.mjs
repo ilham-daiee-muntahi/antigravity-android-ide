@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 
-const WS_GUID = "258EAFA5-E914-47DA-95AB-C5AB0DC85B11";
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 export class WebSocketConnection extends EventEmitter {
   constructor(socket, head) {
