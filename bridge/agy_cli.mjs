@@ -222,7 +222,7 @@ export async function getUsage() {
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed || trimmed === "Quota:" || trimmed.startsWith("Fetching")) continue;
-      const cols = trimmed.split(/\s{2,}/);
+      const cols = trimmed.split(/\t|\s{2,}/);
       if (cols.length >= 3) {
         rows.push({
           modelGroup: cols[0],

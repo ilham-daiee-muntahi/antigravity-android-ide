@@ -375,12 +375,17 @@ export const App: React.FC = () => {
         if (cfg) setOrchestrator(cfg);
       })
       .catch(() => {});
-    bridgeApi
-      .agyUsage()
-      .then((res) => {
-        if (Array.isArray(res.rows)) setQuotaRows(res.rows);
-      })
-      .catch(() => {});
+    const refreshUsage = () => {
+      bridgeApi
+        .agyUsage()
+        .then((res) => {
+          if (Array.isArray(res.rows)) setQuotaRows(res.rows);
+        })
+        .catch(() => {});
+    };
+    refreshUsage();
+    const usageTimer = window.setInterval(refreshUsage, 120_000);
+    return () => clearInterval(usageTimer);
     bridgeApi
       .agyModels()
       .then((res) => {
@@ -778,6 +783,12 @@ export const App: React.FC = () => {
       setAgentBusy(false);
       activeAgentMsgIdRef.current = null;
       activeThoughtMsgIdRef.current = null;
+      bridgeApi
+        .agyUsage()
+        .then((res) => {
+          if (Array.isArray(res.rows)) setQuotaRows(res.rows);
+        })
+        .catch(() => {});
     }
   };
 
@@ -921,9 +932,19 @@ export const App: React.FC = () => {
 
   const ctxPct = usage.size > 0 ? Math.min(100, Math.round((usage.used / usage.size) * 100)) : 0;
   const ctxColor = ctxPct > 85 ? "var(--red)" : ctxPct > 60 ? "var(--amber)" : "var(--accent)";
-  const primaryQuota = quotaRows.find((r) => /five hour/i.test(r.window)) || quotaRows[0] || null;
+  const isClaude = /claude/i.test(currentModelId);
+  const familyPattern = isClaude ? /claude/i : /gemini/i;
+  const primaryQuota =
+    quotaRows.find((r) => familyPattern.test(r.modelGroup) && /five hour/i.test(r.window)) ||
+    quotaRows.find((r) => familyPattern.test(r.modelGroup)) ||
+    quotaRows[0] ||
+    null;
   const quotaPct = primaryQuota ? Math.max(0, Math.min(100, parseInt(primaryQuota.remaining, 10) || 0)) : null;
-  const quotaColor = quotaPct === null ? "var(--green)" : quotaPct < 20 ? "var(--red)" : quotaPct < 50 ? "var(--amber)" : "var(--green)";
+  const quotaColor = quotaPct === null ? "var(--text-muted)" : quotaPct < 20 ? "var(--red)" : quotaPct < 50 ? "var(--amber)" : "var(--green)";
+  const quotaTooltip =
+    quotaRows.length > 0
+      ? quotaRows.map((r) => `${r.modelGroup} — ${r.window}: ${r.remaining}`).join("\n")
+      : "Quota loading...";
 
   const gitCount = (gitStatus?.staged.length || 0) + (gitStatus?.unstaged.length || 0) + (gitStatus?.untracked.length || 0);
 
@@ -1303,7 +1324,7 @@ export const App: React.FC = () => {
       <footer className="statusbar">
         <div className="statusbar-group">
           <span>{gitStatus?.branch ? `⎇ ${gitStatus.branch}` : "Antigravity"}</span>
-          <span>{connState === "connected" ? "Bridge OK" : "Offline"}</span>
+          <span>{connState === "connected" ? "Connected" : "Offline"}</span>
           {problemsCount > 0 && (
             <button style={{ color: "var(--amber)", fontSize: 11 }} onClick={() => setTermOpen(true)}>
               ⚠ {problemsCount}
@@ -1313,27 +1334,23 @@ export const App: React.FC = () => {
         <div className="statusbar-group">
           <button
             className="status-usage"
-            title={`Context Window: ${ctxPct}%${primaryQuota ? ` · Quota (${primaryQuota.modelGroup} ${primaryQuota.window}): ${primaryQuota.remaining}` : ""}`}
+            title={`Context Window: ${ctxPct}%\n${quotaTooltip}`}
             onClick={() => {
               setSettingsTab("usage");
               setSettingsOpen(true);
             }}
           >
-            <span>ctx {ctxPct}%</span>
+            <span>Context {ctxPct}%</span>
             <span className="usage-bar-track">
               <span className="usage-bar-fill" style={{ width: `${Math.max(ctxPct, 2)}%`, background: ctxColor }} />
             </span>
-            {quotaPct !== null && (
-              <>
-                <span>quota {quotaPct}%</span>
-                <span className="usage-bar-track">
-                  <span className="usage-bar-fill" style={{ width: `${quotaPct}%`, background: quotaColor }} />
-                </span>
-              </>
-            )}
+            <span>Quota {quotaPct !== null ? `${quotaPct}%` : "..."}</span>
+            <span className="usage-bar-track">
+              <span className="usage-bar-fill" style={{ width: `${quotaPct !== null ? quotaPct : 0}%`, background: quotaColor }} />
+            </span>
           </button>
           <span>{models.find((m) => (m.modelId || m.id) === currentModelId)?.name || currentModelId || "No Model"}</span>
-          <span>{changedFiles.length > 0 ? `${changedFiles.length} edits` : "UTF-8"}</span>
+          <span>{changedFiles.length > 0 ? `${changedFiles.length} Agent Edits` : "UTF-8"}</span>
         </div>
       </footer>
 

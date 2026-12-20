@@ -363,7 +363,6 @@ export const AgentPanel: React.FC<Props> = ({
     onSendPrompt(trimmed || "See attached image(s).", attachedImages);
   };
 
-  const usagePct = usage.size > 0 ? Math.min(100, Math.round((usage.used / usage.size) * 100)) : 0;
   const activePerm = permissions[0] || null;
 
   return (
@@ -371,9 +370,6 @@ export const AgentPanel: React.FC<Props> = ({
       <div className="panel-header">
         <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
           <Sparkles size={13} color="#a78bfa" /> Agent
-          {sessionId && (
-            <span style={{ fontSize: 10, color: "var(--text-muted)", fontWeight: 400 }}>{usagePct}% ctx</span>
-          )}
         </span>
         <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
           {turnItems.length > 1 && (
@@ -451,7 +447,7 @@ export const AgentPanel: React.FC<Props> = ({
           }}
         >
           <GitBranch size={11} />
-          <span>Orch</span>
+          <span>Orchestrator</span>
         </button>
         <div style={{ minWidth: 88, maxWidth: 132 }}>
           <ThemedSelect

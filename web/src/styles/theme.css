@@ -1158,10 +1158,14 @@ button:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 10px;
   font-size: 11px;
   color: var(--text-muted);
   user-select: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
 }
 .statusbar-group {
   display: flex;
