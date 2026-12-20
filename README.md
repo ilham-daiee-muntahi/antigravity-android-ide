@@ -1,35 +1,59 @@
 # Antigravity Android IDE
 
-Android IDE replicating the Windows/Linux **Google Antigravity IDE** workbench + toggleable **Agent Manager** (`Ctrl+E`), powered by your local Termux `agy` CLI over a zero-dependency Node.js bridge launched via `com.termux.RUN_COMMAND`.
+Android IDE replicating the Windows/Linux **Google Antigravity IDE** workbench and toggleable **Agent Manager** (`Ctrl+E`), powered by your local Termux `agy` CLI over a zero-dependency Node.js bridge launched via `com.termux.RUN_COMMAND`.
 
 ## Features
-- **Antigravity IDE Workbench**: Activity Bar, Explorer, CodeMirror 6 tabs with Antigravity Dark theme, Bottom `xterm.js` Terminal (`bash` + live `agy` TUI + Quota), and Right Agent Panel.
-- **Agent Manager (`Ctrl+E`)**: Multi-workspace rail, conversation history, live Agent canvas, Files Changed diff review (Accept/Revert), and Artifacts viewer.
-- **Dual-Mode `agy` Integration**:
-  - Structured Agent GUI over `agy acp --stdio` (streaming text, collapsible Thinking & Tool cards, Plan checklist, Permission Approval cards, live `/` slash commands, `@` file mentions, `!` shell commands, model & mode pickers).
-  - Native GUI wrappers for `agy models`, `conversations`, `mcp`, `plugin`, `usage`, and `settings.json`.
-  - Full interactive `agy` PTY terminal tab.
-- **Inline AI (`Ctrl+I`) & Git Source Control**: Inline diff preview with Accept/Reject, branch switcher, stage/unstage/discard, commit, pull/push.
-- **Adaptive Android Ergonomics**: Full multi-pane desktop layout in landscape/tablet; collapsible drawers + touch shortcut bar in portrait; hardware keyboard shortcut interception.
 
-## Termux Setup
-1. Ensure `~/.termux/termux.properties` includes:
-   ```properties
-   allow-external-apps = true
-   ```
-   Then run `termux-reload-settings`.
-2. Install the bridge locally:
-   ```bash
-   bash ~/Code/projects/antigravity-android-ide/bridge/install.sh
-   ```
-3. Grant the Android app **Termux RUN_COMMAND** permission when prompted (or in Android Settings -> Apps -> Antigravity IDE -> Permissions).
-4. On Android 12–16, if Termux is cold-killed, tap **Wake Termux** in the app banner to start the bridge.
+### IDE Workbench
+- **Antigravity Dark Layout**: Activity Bar, collapsible Explorer, multi-tab **CodeMirror 6** editor, Bottom `xterm.js` Terminal (`bash`, live `agy` TUI, `Problems`, `Quota`), and Right Agent Panel.
+- **Responsive Android Ergonomics**: Full multi-pane desktop layout in landscape/tablet; slide-over drawers + scrollable touch shortcut bar in portrait; hardware keyboard shortcut interception.
+- **Editor Power-Ups**:
+  - **Go-to-Line (`Ctrl+G`)** & **Symbol Outline (`Ctrl+Shift+O`)** for fast navigation.
+  - **Auto-reload open tabs** on Agent disk edits (dirty tabs show a `Reload` / `View Diff` / `Dismiss` banner).
+  - **Live Markdown & HTML Preview Split** directly in the editor breadcrumbs bar.
+  - **Inline AI (`Ctrl+I`)** diff preview with Accept/Reject and **Send Selection to Agent (`Ctrl+L`)**.
+- **Global Search & Replace (`Ctrl+Shift+F`)**: Workspace-wide search powered by `ripgrep` (`rg`) with regex, case-sensitivity, include globs, jump-to-line, per-file Replace, and Replace All.
+- **Problems Panel & Fix with Agent**: Auto-detects `tsc`, `cargo check`, `go vet`, `python3 -m compileall`, or custom commands; parses clickable `file:line:col` diagnostics with one-tap **Fix** and **Fix All**.
+- **Git Source Control**: Branch switcher, staged/unstaged/untracked diffs, stage/unstage/discard, commit, pull, and push.
+
+### Agent Panel & Mission Control
+- **Clean Scrolling & De-crowded UI**:
+  - Grouped collapsible **Steps (N)** trays keep consecutive thinking/tool/plan events compact.
+  - **Pinned Permission Dock** above the composer shows one active request at a time (`1 of N`), scrollable tool args, and **Allow All** for queued requests.
+  - Smart sticky auto-scroll with a floating **↓ Latest** jump-to-bottom button.
+- **Agent Manager (`Ctrl+E`)**: Multi-workspace rail, live Agent canvas, Files Changed diff review (Accept/Revert), and Artifacts viewer.
+- **Previous Conversations**: Newest-first searchable conversation list in both the Left Sidebar and Agent Manager — click to load recent `transcript.jsonl` history, live-resume via ACP `session/load` (`session/resume` fallback), or **Fork**.
+- **Agent Checkpoints & Rewind**: Automatic per-turn file snapshots let you **↺ Restore checkpoint** to revert file edits from any turn onward without touching git history.
+- **Image Attach & Voice Dictation**: Attach Android screenshots/images (ACP image blocks) and dictate prompts using native Android speech recognition.
+- **Dual-Mode `agy` Integration**:
+  - Structured Agent GUI over `agy acp --stdio` (streaming text, `/` slash commands, `@` file mentions, `!` shell commands, model & mode pickers).
+  - Native GUI managers for `agy models`, `conversations`, `mcp`, `plugin`, `usage`, and `settings.json`.
+  - Full interactive `agy` PTY terminal tab.
+
+## Download & Install
+1. Download `antigravity-android-ide-v1.0.0-debug.apk` from the [GitHub Releases](https://github.com/ilham-daiee-muntahi/antigravity-android-ide/releases) page and install it on your Android device (Android 7.0+ / API 24+).
+2. Configure Termux:
+   - Ensure `~/.termux/termux.properties` contains:
+     ```properties
+     allow-external-apps = true
+     ```
+     Then run `termux-reload-settings`.
+   - Clone or download the repo and install the local bridge:
+     ```bash
+     bash ~/Code/projects/antigravity-android-ide/bridge/install.sh
+     ```
+   - Ensure `node`, `python3`, `git`, `rg`, and `agy` are installed in Termux and authenticated (`agy login`).
+3. Open **Antigravity IDE** and grant **Termux RUN_COMMAND** permission when prompted (or via Android Settings → Apps → Antigravity IDE → Permissions).
+4. On Android 12–16, if Termux was cold-killed by the OS, tap **Wake Termux** in the top banner to launch the bridge.
 
 ## Keyboard Shortcuts
 | Shortcut | Action |
 |---|---|
 | `Ctrl+Shift+P` | Command Palette |
 | `Ctrl+P` | Quick Open File |
+| `Ctrl+Shift+F` | Global Search & Replace |
+| `Ctrl+G` | Go to Line |
+| `Ctrl+Shift+O` | Symbol Outline |
 | `Ctrl+E` | Toggle Agent Manager / IDE |
 | `Ctrl+L` | Toggle Agent Panel / Attach Selection |
 | `Ctrl+I` | Inline AI Command |
