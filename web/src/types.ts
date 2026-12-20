@@ -46,6 +46,12 @@ export interface AgyModel {
   name: string;
 }
 
+export interface OrchestratorConfig {
+  model: string;
+  planner: string;
+  executor: string;
+}
+
 export interface AgyMode {
   id: string;
   name: string;

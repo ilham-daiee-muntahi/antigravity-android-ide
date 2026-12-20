@@ -682,6 +682,50 @@ button:disabled {
   background: var(--bg-activity);
   flex-wrap: wrap;
 }
+.orch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.orch-pill:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+.orch-pill.active {
+  background: var(--violet-soft);
+  border-color: rgba(139, 92, 246, 0.55);
+  color: #c4b5fd;
+}
+.orch-strip {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 6px 8px;
+  background: rgba(139, 92, 246, 0.08);
+  border-bottom: 1px solid rgba(139, 92, 246, 0.28);
+}
+.orch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.orch-field-label {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #c4b5fd;
+}
 .agent-messages {
   flex: 1;
   min-height: 0;

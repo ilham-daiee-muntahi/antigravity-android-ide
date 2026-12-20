@@ -9,6 +9,7 @@ import type {
   DiagnosticItem,
   FsEntry,
   GitStatus,
+  OrchestratorConfig,
   PermissionRequest,
   SearchFileGroup,
   SlashCommand,
@@ -243,6 +244,12 @@ export const bridgeApi = {
     apiFetch<{ path: string; raw: string; parsed: unknown }>("/api/agy/settings", {
       method: "PUT",
       body: JSON.stringify({ raw }),
+    }),
+  agyOrchestrator: () => apiFetch<OrchestratorConfig>("/api/agy/orchestrator"),
+  agySaveOrchestrator: (cfg: Partial<OrchestratorConfig>) =>
+    apiFetch<OrchestratorConfig>("/api/agy/orchestrator", {
+      method: "PUT",
+      body: JSON.stringify(cfg),
     }),
   agyArtifacts: (conversationId: string) =>
     apiFetch<{ artifacts: { name: string; path: string; size: number; mtime: number }[] }>(

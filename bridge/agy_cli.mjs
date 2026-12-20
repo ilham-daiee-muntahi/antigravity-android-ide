@@ -33,7 +33,7 @@ export async function listModels(force = false) {
   for (const rawLine of stripAnsi(stdout).split("\n")) {
     const line = rawLine.trim();
     if (!line || line.startsWith("Fetching")) continue;
-    const parts = line.split("\t");
+    const parts = line.split(/\t|\s{2,}/);
     if (parts.length >= 2) {
       models.push({ id: parts[0].trim(), name: parts[1].trim() });
     }
@@ -253,6 +253,31 @@ export async function writeSettings(rawJson) {
   const pretty = JSON.stringify(parsed, null, 2) + "\n";
   await fs.writeFile(SETTINGS_PATH, pretty, "utf8");
   return { path: SETTINGS_PATH, raw: pretty, parsed };
+}
+
+export async function getOrchestratorConfig() {
+  const { parsed } = await readSettings();
+  return {
+    model: typeof parsed?.model === "string" ? parsed.model : "",
+    planner: typeof parsed?.orchestrator?.planner === "string" ? parsed.orchestrator.planner : "",
+    executor: typeof parsed?.orchestrator?.executor === "string" ? parsed.orchestrator.executor : "",
+  };
+}
+
+export async function setOrchestratorConfig({ planner, executor, model } = {}) {
+  const { parsed } = await readSettings();
+  const next = parsed && typeof parsed === "object" ? { ...parsed } : {};
+  const existingOrch = next.orchestrator && typeof next.orchestrator === "object" ? { ...next.orchestrator } : {};
+  if (typeof planner === "string" && planner.trim()) existingOrch.planner = planner.trim();
+  if (typeof executor === "string" && executor.trim()) existingOrch.executor = executor.trim();
+  next.orchestrator = existingOrch;
+  if (typeof model === "string" && model.trim()) next.model = model.trim();
+  await writeSettings(JSON.stringify(next));
+  return {
+    model: typeof next.model === "string" ? next.model : "",
+    planner: typeof next.orchestrator?.planner === "string" ? next.orchestrator.planner : "",
+    executor: typeof next.orchestrator?.executor === "string" ? next.orchestrator.executor : "",
+  };
 }
 
 export async function listArtifacts(conversationId) {

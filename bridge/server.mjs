@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { AcpBridge } from "./acp.mjs";
 import {
+  getOrchestratorConfig,
   getUsage,
   listArtifacts,
   listConversations,
@@ -20,6 +21,7 @@ import {
   readConversationTranscript,
   readSettings,
   runInlineEdit,
+  setOrchestratorConfig,
   writeSettings,
 } from "./agy_cli.mjs";
 import { runProblemsCheck } from "./problems.mjs";
@@ -427,6 +429,15 @@ async function handleApi(req, res, urlObj) {
   if (pathname === "/api/agy/settings" && method === "PUT") {
     const body = await readBody(req);
     return sendJson(res, 200, await writeSettings(String(body.raw ?? "{}")));
+  }
+
+  if (pathname === "/api/agy/orchestrator" && method === "GET") {
+    return sendJson(res, 200, await getOrchestratorConfig());
+  }
+
+  if (pathname === "/api/agy/orchestrator" && method === "PUT") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await setOrchestratorConfig(body));
   }
 
   if (pathname === "/api/agy/artifacts" && method === "GET") {

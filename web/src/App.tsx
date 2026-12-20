@@ -35,6 +35,7 @@ import type {
   EditorTab,
   GitStatus,
   ImageAttachment,
+  OrchestratorConfig,
   PermissionRequest,
   SlashCommand,
 } from "./types";
@@ -85,6 +86,11 @@ export const App: React.FC = () => {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [models, setModels] = useState<AgyModel[]>([]);
   const [currentModelId, setCurrentModelId] = useState<string>("");
+  const [orchestrator, setOrchestrator] = useState<OrchestratorConfig>({
+    model: "Orchestrator (Neon)",
+    planner: "Gemini Neon (High)",
+    executor: "Gemini Helium (Medium)",
+  });
   const [modes, setModes] = useState<AgyMode[]>([]);
   const [currentModeId, setCurrentModeId] = useState<string>("default");
   const [commands, setCommands] = useState<SlashCommand[]>([]);
@@ -323,17 +329,33 @@ export const App: React.FC = () => {
     };
   }, [triggerTermuxStart]);
 
-  // Auto-create ACP session & load models/conversations once connected
+  // Auto-create ACP session & load models/orchestrator/conversations once connected
   useEffect(() => {
     if (!connected) return;
     if (!sessionId) startNewSession(workspace);
     refreshConversations();
     bridgeApi
+      .agyOrchestrator()
+      .then((cfg) => {
+        if (cfg) setOrchestrator(cfg);
+      })
+      .catch(() => {});
+    bridgeApi
       .agyModels()
       .then((res) => {
-        if (res.models?.length) {
-          setModels((prev) => (prev.length > 0 ? prev : res.models));
-        }
+        const fetched = res.models || [];
+        const fallbackOrch: AgyModel[] = [
+          { modelId: "gemini-pro-orchestrator-neon", id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)" },
+          { modelId: "gemini-pro-orchestrator", id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+        ];
+        setModels((prev) => {
+          const map = new Map<string, AgyModel>();
+          for (const m of [...fallbackOrch, ...prev, ...fetched]) {
+            const key = m.modelId || m.id || m.name;
+            if (key && !map.has(key)) map.set(key, m);
+          }
+          return Array.from(map.values());
+        });
       })
       .catch(() => {});
   }, [connected, sessionId, startNewSession, workspace, refreshConversations]);
@@ -724,10 +746,30 @@ export const App: React.FC = () => {
       permissions={permissions}
       contextChips={contextChips}
       checkpoints={checkpoints}
+      orchestrator={orchestrator}
       onNewConversation={() => startNewSession(workspace)}
       onChangeModel={(modelId) => {
         setCurrentModelId(modelId);
         if (sessionId) acpRef.current?.request("session/set_model", { sessionId, modelId }).catch(() => {});
+        const label = models.find((m) => (m.modelId || m.id || m.name) === modelId)?.name || modelId;
+        if (/orchestrator/i.test(modelId) || /orchestrator/i.test(label)) {
+          bridgeApi.agySaveOrchestrator({ model: label }).then((cfg) => setOrchestrator(cfg)).catch(() => {});
+        }
+      }}
+      onChangeOrchestrator={(next) => {
+        const merged = { ...orchestrator, ...next };
+        setOrchestrator(merged);
+        const switchToOrch = !/orchestrator/i.test(currentModelId);
+        const targetModelId = switchToOrch ? "gemini-pro-orchestrator-neon" : currentModelId;
+        const targetModelLabel = models.find((m) => (m.modelId || m.id || m.name) === targetModelId)?.name || "Orchestrator (Neon)";
+        if (switchToOrch) {
+          setCurrentModelId(targetModelId);
+          if (sessionId) acpRef.current?.request("session/set_model", { sessionId, modelId: targetModelId }).catch(() => {});
+        }
+        bridgeApi
+          .agySaveOrchestrator({ ...next, model: targetModelLabel })
+          .then((cfg) => setOrchestrator(cfg))
+          .catch(() => {});
       }}
       onChangeMode={(modeId) => {
         setCurrentModeId(modeId);

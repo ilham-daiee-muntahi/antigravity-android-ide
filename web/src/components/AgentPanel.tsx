@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  GitBranch,
   Image as ImageIcon,
   Mic,
   Plus,
@@ -27,6 +28,7 @@ import type {
   CheckpointInfo,
   ContextChip,
   ImageAttachment,
+  OrchestratorConfig,
   PermissionRequest,
   SlashCommand,
 } from "../types";
@@ -46,8 +48,10 @@ interface Props {
   permissions: PermissionRequest[];
   contextChips: ContextChip[];
   checkpoints: CheckpointInfo[];
+  orchestrator: OrchestratorConfig;
   onNewConversation: () => void;
   onChangeModel: (modelId: string) => void;
+  onChangeOrchestrator: (next: Partial<OrchestratorConfig>) => void;
   onChangeMode: (modeId: string) => void;
   onSendPrompt: (text: string, images: ImageAttachment[]) => void;
   onCancel: () => void;
@@ -108,8 +112,10 @@ export const AgentPanel: React.FC<Props> = ({
   permissions,
   contextChips,
   checkpoints,
+  orchestrator,
   onNewConversation,
   onChangeModel,
+  onChangeOrchestrator,
   onChangeMode,
   onSendPrompt,
   onCancel,
@@ -130,6 +136,34 @@ export const AgentPanel: React.FC<Props> = ({
   const [lastEscTs, setLastEscTs] = useState(0);
   const [openTrays, setOpenTrays] = useState<Record<string, boolean>>({});
   const [nearBottom, setNearBottom] = useState(true);
+  const [showOrchStrip, setShowOrchStrip] = useState(false);
+
+  const isOrchModel = (idOrName: string) => /orchestrator/i.test(idOrName);
+  const currentModelObj = models.find((m) => (m.modelId || m.id || m.name) === currentModelId);
+  const orchActive = isOrchModel(currentModelId) || isOrchModel(currentModelObj?.name || "");
+
+  const sortedModelOptions = useMemo(() => {
+    const list = models.map((m) => {
+      const value = m.modelId || m.id || m.name;
+      const isOrch = isOrchModel(value) || isOrchModel(m.name);
+      return {
+        value,
+        label: m.name,
+        description: isOrch ? "Planner + Executor dual-model mode" : undefined,
+        isOrch,
+      };
+    });
+    list.sort((a, b) => (a.isOrch === b.isOrch ? 0 : a.isOrch ? -1 : 1));
+    return list;
+  }, [models]);
+
+  const roleModelOptions = useMemo(
+    () =>
+      models
+        .filter((m) => !isOrchModel(m.modelId || m.id || m.name) && !isOrchModel(m.name))
+        .map((m) => ({ value: m.name, label: m.name })),
+    [models]
+  );
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -307,24 +341,38 @@ export const AgentPanel: React.FC<Props> = ({
       </div>
 
       <div className="agent-toolbar">
-        <div style={{ flex: 1, minWidth: 120 }}>
+        <div style={{ flex: 1, minWidth: 112 }}>
           <ThemedSelect
             value={currentModelId}
             searchable
-            icon={<Cpu size={12} color="var(--text-muted)" />}
+            icon={<Cpu size={12} color={orchActive ? "#c4b5fd" : "var(--text-muted)"} />}
             placeholder="Default Model"
             options={
-              models.length === 0
+              sortedModelOptions.length === 0
                 ? [{ value: "", label: "Default Model" }]
-                : models.map((m) => ({
-                    value: m.modelId || m.id || m.name,
-                    label: m.name,
-                  }))
+                : sortedModelOptions.map(({ value, label, description }) => ({ value, label, description }))
             }
             onChange={onChangeModel}
           />
         </div>
-        <div style={{ minWidth: 96, maxWidth: 140 }}>
+        <button
+          type="button"
+          className={`orch-pill ${orchActive ? "active" : ""}`}
+          title="Orchestrator (Planner + Executor)"
+          onClick={() => {
+            if (!orchActive) {
+              const orchModel = sortedModelOptions.find((o) => o.isOrch);
+              onChangeModel(orchModel?.value || "gemini-pro-orchestrator-neon");
+              setShowOrchStrip(true);
+            } else {
+              setShowOrchStrip((v) => !v);
+            }
+          }}
+        >
+          <GitBranch size={11} />
+          <span>Orch</span>
+        </button>
+        <div style={{ minWidth: 88, maxWidth: 132 }}>
           <ThemedSelect
             value={currentModeId}
             align="right"
@@ -342,6 +390,32 @@ export const AgentPanel: React.FC<Props> = ({
           />
         </div>
       </div>
+
+      {(orchActive || showOrchStrip) && (
+        <div className="orch-strip">
+          <div className="orch-field">
+            <span className="orch-field-label">Planner</span>
+            <ThemedSelect
+              value={orchestrator.planner}
+              searchable
+              placeholder="Select planner"
+              options={roleModelOptions.length > 0 ? roleModelOptions : [{ value: orchestrator.planner || "Gemini Neon (High)", label: orchestrator.planner || "Gemini Neon (High)" }]}
+              onChange={(planner) => onChangeOrchestrator({ planner })}
+            />
+          </div>
+          <div className="orch-field">
+            <span className="orch-field-label">Executor</span>
+            <ThemedSelect
+              value={orchestrator.executor}
+              searchable
+              align="right"
+              placeholder="Select executor"
+              options={roleModelOptions.length > 0 ? roleModelOptions : [{ value: orchestrator.executor || "Gemini Helium (Medium)", label: orchestrator.executor || "Gemini Helium (Medium)" }]}
+              onChange={(executor) => onChangeOrchestrator({ executor })}
+            />
+          </div>
+        </div>
+      )}
 
       <div className="agent-scroll-wrap">
         <div className="agent-messages" ref={scrollRef} onScroll={handleScroll}>
