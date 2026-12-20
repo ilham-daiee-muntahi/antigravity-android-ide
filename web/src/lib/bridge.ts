@@ -74,7 +74,7 @@ export function saveBridgeConfig(port: number, token: string) {
 }
 
 export function getSavedWorkspace(): string {
-  return localStorage.getItem(STORAGE_WS) || "/storage/emulated/0/Code/projects";
+  return localStorage.getItem(STORAGE_WS) || "/storage/emulated/0";
 }
 
 export function saveWorkspace(path: string) {
@@ -121,8 +121,13 @@ export const bridgeApi = {
       return r.json() as Promise<{ ok: boolean; version: string; port: number; defaultWorkspace: string; pid: number }>;
     }),
 
-  tree: (dir: string, depth = 1) =>
-    apiFetch<{ root: string; items: FsEntry[] }>(`/api/fs/tree?path=${encodeURIComponent(dir)}&depth=${depth}`),
+  fsRoots: () =>
+    apiFetch<{ roots: { name: string; path: string }[]; defaultWorkspace: string }>("/api/fs/roots"),
+
+  tree: (dir: string, depth = 1, dirsOnly = false) =>
+    apiFetch<{ root: string; items: FsEntry[] }>(
+      `/api/fs/tree?path=${encodeURIComponent(dir)}&depth=${depth}${dirsOnly ? "&dirsOnly=1" : ""}`
+    ),
 
   readFile: (filePath: string) =>
     apiFetch<{ path: string; content: string; size: number; mtime: number }>(

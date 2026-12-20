@@ -146,13 +146,34 @@ async function readBody(req) {
 
 const IGNORE_DIRS = new Set([".git", "node_modules", ".gradle", "build", "dist", "__pycache__", ".cache"]);
 
-async function listTree(dirPath, depth = 1) {
-  const resolved = path.resolve(dirPath || "/storage/emulated/0/Code/projects");
+async function getDeviceRoots() {
+  const candidates = [
+    { name: "Internal Storage", path: "/storage/emulated/0" },
+    { name: "Termux Home", path: os.homedir() },
+    { name: "Downloads", path: "/storage/emulated/0/Download" },
+    { name: "Documents", path: "/storage/emulated/0/Documents" },
+  ];
+  const roots = [];
+  for (const c of candidates) {
+    try {
+      const stat = await fsp.stat(c.path);
+      if (stat.isDirectory()) {
+        await fsp.access(c.path, fs.constants.R_OK);
+        roots.push(c);
+      }
+    } catch {}
+  }
+  return roots;
+}
+
+async function listTree(dirPath, depth = 1, dirsOnly = false) {
+  const resolved = path.resolve(dirPath || "/storage/emulated/0");
   const entries = await fsp.readdir(resolved, { withFileTypes: true });
   const items = [];
   for (const entry of entries) {
     const full = path.join(resolved, entry.name);
     const isDir = entry.isDirectory();
+    if (dirsOnly && !isDir) continue;
     let size = 0;
     try {
       if (!isDir) size = (await fsp.stat(full)).size;
@@ -165,7 +186,7 @@ async function listTree(dirPath, depth = 1) {
     };
     if (isDir && depth > 1 && !IGNORE_DIRS.has(entry.name)) {
       try {
-        item.children = await listTree(full, depth - 1);
+        item.children = await listTree(full, depth - 1, dirsOnly);
       } catch {
         item.children = [];
       }
@@ -215,6 +236,8 @@ async function handleApi(req, res, urlObj) {
   const method = req.method || "GET";
 
   if (pathname === "/api/health" && method === "GET") {
+    const roots = await getDeviceRoots();
+    const defaultWorkspace = roots[0]?.path || os.homedir();
     return sendJson(res, 200, {
       ok: true,
       version: "1.0.0",
@@ -222,7 +245,7 @@ async function handleApi(req, res, urlObj) {
       authRequired: Boolean(config.token),
       pid: process.pid,
       uptime: Math.floor(process.uptime()),
-      defaultWorkspace: "/storage/emulated/0/Code/projects",
+      defaultWorkspace,
       acp: {
         running: Boolean(acp.proc && !acp.proc.killed),
         initialized: acp.initialized,
@@ -236,10 +259,16 @@ async function handleApi(req, res, urlObj) {
   }
 
   // --- Filesystem API ---
+  if (pathname === "/api/fs/roots" && method === "GET") {
+    const roots = await getDeviceRoots();
+    return sendJson(res, 200, { roots, defaultWorkspace: roots[0]?.path || os.homedir() });
+  }
+
   if (pathname === "/api/fs/tree" && method === "GET") {
-    const dir = urlObj.searchParams.get("path") || "/storage/emulated/0/Code/projects";
+    const dir = urlObj.searchParams.get("path") || "/storage/emulated/0";
     const depth = Math.min(4, Math.max(1, Number(urlObj.searchParams.get("depth") || 1)));
-    const items = await listTree(dir, depth);
+    const dirsOnly = urlObj.searchParams.get("dirsOnly") === "1" || urlObj.searchParams.get("dirsOnly") === "true";
+    const items = await listTree(dir, depth, dirsOnly);
     return sendJson(res, 200, { root: path.resolve(dir), items });
   }
 

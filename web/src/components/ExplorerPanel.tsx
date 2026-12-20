@@ -18,6 +18,7 @@ interface Props {
   extraFolders: string[];
   activeFile: string | null;
   onOpenFile: (path: string) => void;
+  onOpenWorkspace: () => void;
   onAddFolder: () => void;
   onRemoveFolder: (path: string) => void;
   refreshTick: number;
@@ -29,6 +30,7 @@ export const ExplorerPanel: React.FC<Props> = ({
   extraFolders,
   activeFile,
   onOpenFile,
+  onOpenWorkspace,
   onAddFolder,
   onRemoveFolder,
   refreshTick,
@@ -160,6 +162,9 @@ export const ExplorerPanel: React.FC<Props> = ({
           </button>
           <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => loadDir(workspace, true)} title="Refresh">
             <RefreshCw size={13} />
+          </button>
+          <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={onOpenWorkspace} title="Open Workspace Folder">
+            <Folder size={13} />
           </button>
           <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={onAddFolder} title="Add Folder to Workspace">
             <FolderOpen size={13} />

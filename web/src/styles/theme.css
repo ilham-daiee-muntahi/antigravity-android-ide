@@ -714,17 +714,17 @@ button:disabled {
   border-color: var(--border-strong);
 }
 .orch-pill.active {
-  background: var(--violet-soft);
-  border-color: rgba(139, 92, 246, 0.55);
-  color: #c4b5fd;
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+  color: var(--text);
 }
 .orch-strip {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
   padding: 6px 8px;
-  background: rgba(139, 92, 246, 0.08);
-  border-bottom: 1px solid rgba(139, 92, 246, 0.28);
+  background: var(--bg-activity);
+  border-bottom: 1px solid var(--border);
 }
 .orch-field {
   display: flex;
@@ -737,7 +737,7 @@ button:disabled {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #c4b5fd;
+  color: var(--text-muted);
 }
 .agent-messages {
   flex: 1;
@@ -1462,9 +1462,7 @@ button:disabled {
 [data-theme-kind="light"] .disk-banner {
   color: #7c5200;
 }
-[data-theme-kind="light"] .mode-toggle-btn.active,
-[data-theme-kind="light"] .orch-pill.active,
-[data-theme-kind="light"] .orch-field-label {
+[data-theme-kind="light"] .mode-toggle-btn.active {
   color: var(--violet);
 }
 

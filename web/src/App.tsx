@@ -6,6 +6,7 @@ import { AutomationsPanel } from "./components/AutomationsPanel";
 import { CodeEditorPane } from "./components/CodeEditorPane";
 import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
 import { ExplorerPanel } from "./components/ExplorerPanel";
+import { FolderPickerModal } from "./components/FolderPickerModal";
 import { GitPanel } from "./components/GitPanel";
 import { PluginsMcpPanel } from "./components/PluginsMcpPanel";
 import { GoToLineModal, SymbolOutlineModal } from "./components/QuickModals";
@@ -84,6 +85,7 @@ export const App: React.FC = () => {
   const [externalQuote, setExternalQuote] = useState<{ text: string; nonce: number } | null>(null);
   const [voiceTriggerNonce, setVoiceTriggerNonce] = useState(0);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
+  const [folderPickerMode, setFolderPickerMode] = useState<"workspace" | "add" | null>(null);
   const [goToLineOpen, setGoToLineOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [ctrlSticky, setCtrlSticky] = useState(false);
@@ -629,6 +631,9 @@ export const App: React.FC = () => {
           setSettingsTab("themes");
           setSettingsOpen(true);
           break;
+        case "OpenFolder":
+          setFolderPickerMode("workspace");
+          break;
         case "Ctrl+N":
           startNewSession(workspace);
           setRightOpen(true);
@@ -662,7 +667,8 @@ export const App: React.FC = () => {
           if (activeTabId) closeTab(activeTabId);
           break;
         case "Esc":
-          if (inlineAiOpen) setInlineAiOpen(false);
+          if (folderPickerMode) setFolderPickerMode(null);
+          else if (inlineAiOpen) setInlineAiOpen(false);
           else if (goToLineOpen) setGoToLineOpen(false);
           else if (outlineOpen) setOutlineOpen(false);
           else if (paletteOpen) setPaletteOpen(false);
@@ -818,13 +824,7 @@ export const App: React.FC = () => {
   };
 
   const handlePickWorkspace = () => {
-    const next = window.prompt("Open workspace folder path:", workspace);
-    if (!next?.trim()) return;
-    const clean = next.trim();
-    setWorkspace(clean);
-    saveWorkspace(clean);
-    setSessionId(null);
-    setExplorerTick((t) => t + 1);
+    setFolderPickerMode("workspace");
   };
 
   const handleLocalSlash = (cmd: string): boolean => {
@@ -1070,14 +1070,9 @@ export const App: React.FC = () => {
                   extraFolders={extraFolders}
                   activeFile={tabs.find((t) => t.id === activeTabId)?.path || null}
                   onOpenFile={openFile}
+                  onOpenWorkspace={handlePickWorkspace}
                   onAddFolder={() => {
-                    const p = window.prompt("Add folder path to workspace:", workspace);
-                    if (!p?.trim()) return;
-                    setExtraFolders((prev) => {
-                      const next = prev.includes(p.trim()) ? prev : [...prev, p.trim()];
-                      localStorage.setItem("agy_ide_extra_folders", JSON.stringify(next));
-                      return next;
-                    });
+                    setFolderPickerMode("add");
                   }}
                   onRemoveFolder={(p) => {
                     setExtraFolders((prev) => {
@@ -1353,6 +1348,28 @@ export const App: React.FC = () => {
           <span>{changedFiles.length > 0 ? `${changedFiles.length} Agent Edits` : "UTF-8"}</span>
         </div>
       </footer>
+
+      <FolderPickerModal
+        open={folderPickerMode !== null}
+        title={folderPickerMode === "add" ? "Add Folder to Workspace" : "Select Workspace Folder"}
+        initialPath={workspace}
+        connected={connected}
+        onSelect={(selectedPath) => {
+          if (folderPickerMode === "add") {
+            setExtraFolders((prev) => {
+              const next = prev.includes(selectedPath) ? prev : [...prev, selectedPath];
+              localStorage.setItem("agy_ide_extra_folders", JSON.stringify(next));
+              return next;
+            });
+          } else {
+            setWorkspace(selectedPath);
+            saveWorkspace(selectedPath);
+            setSessionId(null);
+            setExplorerTick((t) => t + 1);
+          }
+        }}
+        onClose={() => setFolderPickerMode(null)}
+      />
 
       <GoToLineModal
         open={goToLineOpen}

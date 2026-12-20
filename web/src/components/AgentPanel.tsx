@@ -422,7 +422,7 @@ export const AgentPanel: React.FC<Props> = ({
           <ThemedSelect
             value={currentModelId}
             searchable
-            icon={<Cpu size={12} color={orchActive ? "#c4b5fd" : "var(--text-muted)"} />}
+            icon={<Cpu size={12} color="var(--text-muted)" />}
             placeholder="Default Model"
             options={
               sortedModelOptions.length === 0
