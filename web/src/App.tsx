@@ -7,6 +7,8 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ExplorerPanel } from "./components/ExplorerPanel";
 import { GitPanel } from "./components/GitPanel";
 import { PluginsMcpPanel } from "./components/PluginsMcpPanel";
+import { GoToLineModal, SymbolOutlineModal } from "./components/QuickModals";
+import { SearchPanel } from "./components/SearchPanel";
 import { SettingsModal } from "./components/SettingsModal";
 import { TerminalPanel } from "./components/TerminalPanel";
 import { TitleBar } from "./components/TitleBar";
@@ -27,9 +29,12 @@ import type {
   AgyMode,
   BridgeConnState,
   ChangedFile,
+  CheckpointInfo,
   ContextChip,
+  ConversationSummary,
   EditorTab,
   GitStatus,
+  ImageAttachment,
   PermissionRequest,
   SlashCommand,
 } from "./types";
@@ -57,7 +62,12 @@ export const App: React.FC = () => {
   const [paletteMode, setPaletteMode] = useState<"files" | "commands">("files");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
+  const [goToLineOpen, setGoToLineOpen] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
   const [ctrlSticky, setCtrlSticky] = useState(false);
+  const [jumpTarget, setJumpTarget] = useState<{ path: string; line: number; col?: number; nonce: number } | null>(null);
+  const [problemsCount, setProblemsCount] = useState(0);
+  const [convFilter, setConvFilter] = useState("");
 
   // Editor preferences
   const [fontSize, setFontSize] = useState(13);
@@ -83,8 +93,9 @@ export const App: React.FC = () => {
   const [agentBusy, setAgentBusy] = useState(false);
   const [permissions, setPermissions] = useState<PermissionRequest[]>([]);
   const [changedFiles, setChangedFiles] = useState<ChangedFile[]>([]);
+  const [checkpoints, setCheckpoints] = useState<CheckpointInfo[]>([]);
   const [contextChips, setContextChips] = useState<ContextChip[]>([]);
-  const [conversations, setConversations] = useState<{ id: string; line: string }[]>([]);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
 
   const getSelectionRef = useRef<(() => { filePath: string; text: string; from: number; to: number } | null) | null>(null);
   const termSenderRef = useRef<((data: string) => void) | null>(null);
@@ -164,6 +175,29 @@ export const App: React.FC = () => {
           }
           if (Array.isArray(ev.changedFiles)) {
             setChangedFiles(ev.changedFiles as ChangedFile[]);
+          }
+          if (Array.isArray(ev.checkpoints)) {
+            setCheckpoints(ev.checkpoints as CheckpointInfo[]);
+          }
+          return;
+        }
+        if (type === "checkpoints_update") {
+          setCheckpoints((ev.checkpoints as CheckpointInfo[]) || []);
+          return;
+        }
+        if (type === "file_changed_on_disk") {
+          const changedPath = String(ev.path || "");
+          const nextContent = String(ev.content ?? "");
+          if (changedPath) {
+            setTabs((prev) =>
+              prev.map((t) => {
+                if (t.isDiff || t.path !== changedPath) return t;
+                if (!t.dirty) {
+                  return { ...t, content: nextContent, savedContent: nextContent, diskChanged: false, diskContent: undefined };
+                }
+                return { ...t, diskChanged: true, diskContent: nextContent };
+              })
+            );
           }
           return;
         }
@@ -389,6 +423,65 @@ export const App: React.FC = () => {
     setManagerMode(false);
   }, []);
 
+  const openFileAndJump = useCallback(
+    async (filePath: string, line: number, col = 1) => {
+      await openFile(filePath);
+      setJumpTarget({ path: filePath, line, col, nonce: Date.now() });
+    },
+    [openFile]
+  );
+
+  const openConversation = useCallback(
+    async (convId: string) => {
+      setMessages([{ id: `sys_load_${Date.now()}`, kind: "system", text: "Loading conversation..." }]);
+      setRightOpen(true);
+      try {
+        const tr = await bridgeApi.agyTranscript(convId, 120);
+        const prefix: AgentMessageItem[] = tr.truncated
+          ? [{ id: `tr_note_${Date.now()}`, kind: "system", text: `Showing latest ${tr.messages.length} items (${tr.totalLines} transcript entries).` }]
+          : [];
+        setMessages([...prefix, ...tr.messages]);
+      } catch (err) {
+        setMessages([{ id: `tr_err_${Date.now()}`, kind: "system", text: `Transcript unavailable: ${(err as Error).message}` }]);
+      }
+      setSessionId(convId);
+      try {
+        const sess = await acpRef.current?.request<SessionStatePayload>("session/load", {
+          sessionId: convId,
+          cwd: workspace,
+        });
+        if (sess?.models?.length) setModels(sess.models);
+        if (sess?.currentModelId) setCurrentModelId(sess.currentModelId);
+        if (sess?.modes?.length) setModes(sess.modes);
+        if (sess?.currentModeId) setCurrentModeId(sess.currentModeId);
+      } catch {
+        // Transcript remains viewable even if server cannot live-resume an older CLI session
+      }
+      if (isMobileWidth()) setLeftOpen(false);
+    },
+    [workspace]
+  );
+
+  const forkConversation = useCallback(
+    async (convId: string) => {
+      try {
+        const sess = await acpRef.current?.request<SessionStatePayload>("session/fork", {
+          sessionId: convId,
+          cwd: workspace,
+        });
+        if (sess?.sessionId) {
+          setSessionId(sess.sessionId);
+          setMessages([{ id: `fk_${Date.now()}`, kind: "system", text: `Forked from ${convId.slice(0, 8)} → ${sess.sessionId.slice(0, 8)}` }]);
+          refreshConversations();
+          setRightOpen(true);
+        }
+      } catch (err) {
+        setMessages((prev) => [...prev, { id: `fk_err_${Date.now()}`, kind: "system", text: `Fork failed: ${(err as Error).message}` }]);
+      }
+    },
+    [workspace, refreshConversations]
+  );
+
   // Central shortcut dispatcher
   const dispatchShortcut = useCallback(
     (combo: string) => {
@@ -400,6 +493,17 @@ export const App: React.FC = () => {
         case "Ctrl+P":
           setPaletteMode("files");
           setPaletteOpen(true);
+          break;
+        case "Ctrl+Shift+F":
+          setManagerMode(false);
+          setLeftView("search");
+          setLeftOpen(true);
+          break;
+        case "Ctrl+G":
+          setGoToLineOpen(true);
+          break;
+        case "Ctrl+Shift+O":
+          setOutlineOpen(true);
           break;
         case "Ctrl+E":
           setManagerMode((v) => !v);
@@ -447,6 +551,8 @@ export const App: React.FC = () => {
           break;
         case "Esc":
           if (inlineAiOpen) setInlineAiOpen(false);
+          else if (goToLineOpen) setGoToLineOpen(false);
+          else if (outlineOpen) setOutlineOpen(false);
           else if (paletteOpen) setPaletteOpen(false);
           else if (settingsOpen) setSettingsOpen(false);
           else if (isMobileWidth() && (leftOpen || rightOpen)) {
@@ -456,7 +562,7 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [activeTabId, closeTab, inlineAiOpen, leftOpen, paletteOpen, rightOpen, saveTab, settingsOpen, startNewSession, workspace]
+    [activeTabId, closeTab, goToLineOpen, inlineAiOpen, leftOpen, outlineOpen, paletteOpen, rightOpen, saveTab, settingsOpen, startNewSession, workspace]
   );
 
   // Bind global key listener + Android bridge hooks
@@ -509,7 +615,7 @@ export const App: React.FC = () => {
     };
   }, [dispatchShortcut, inlineAiOpen, leftOpen, paletteOpen, rightOpen, settingsOpen]);
 
-  const handleSendPrompt = async (text: string) => {
+  const handleSendPrompt = async (text: string, images: ImageAttachment[] = []) => {
     let activeSid = sessionId;
     if (!activeSid) {
       await startNewSession(workspace);
@@ -518,13 +624,19 @@ export const App: React.FC = () => {
     const client = acpRef.current;
     if (!client) return;
 
+    const checkpointId = `cp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const chipPrefix = contextChips.map((c) => c.content).join("\n\n");
     const fullText = chipPrefix ? `${chipPrefix}\n\n${text}` : text;
     setContextChips([]);
-    setMessages((prev) => [...prev, { id: `u_${Date.now()}`, kind: "user", text }]);
+    setMessages((prev) => [...prev, { id: `u_${Date.now()}`, kind: "user", text, checkpointId }]);
     setAgentBusy(true);
     activeAgentMsgIdRef.current = null;
     activeThoughtMsgIdRef.current = null;
+
+    const promptItems: Record<string, unknown>[] = [{ type: "text", text: fullText }];
+    for (const img of images) {
+      promptItems.push({ type: "image", data: img.base64, mimeType: img.mimeType });
+    }
 
     try {
       let sid = activeSid;
@@ -535,7 +647,9 @@ export const App: React.FC = () => {
       }
       await client.request("session/prompt", {
         sessionId: sid,
-        prompt: [{ type: "text", text: fullText }],
+        prompt: promptItems,
+        checkpointId,
+        label: text.slice(0, 60),
       });
     } catch (err) {
       setMessages((prev) => [
@@ -546,6 +660,24 @@ export const App: React.FC = () => {
       setAgentBusy(false);
       activeAgentMsgIdRef.current = null;
       activeThoughtMsgIdRef.current = null;
+    }
+  };
+
+  const handleRestoreCheckpoint = async (checkpointId: string) => {
+    if (!window.confirm("Restore checkpoint and revert file edits made from this turn onward?")) return;
+    try {
+      const res = await bridgeApi.restoreCheckpoint(checkpointId);
+      setCheckpoints(res.checkpoints || []);
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.checkpointId === checkpointId);
+        const trimmed = idx >= 0 ? prev.slice(0, idx) : prev;
+        return [
+          ...trimmed,
+          { id: `cp_done_${Date.now()}`, kind: "system", text: `Restored checkpoint (${res.restored.length} file(s) reverted).` },
+        ];
+      });
+    } catch (err) {
+      window.alert(`Checkpoint restore failed: ${(err as Error).message}`);
     }
   };
 
@@ -591,6 +723,7 @@ export const App: React.FC = () => {
       busy={agentBusy}
       permissions={permissions}
       contextChips={contextChips}
+      checkpoints={checkpoints}
       onNewConversation={() => startNewSession(workspace)}
       onChangeModel={(modelId) => {
         setCurrentModelId(modelId);
@@ -607,6 +740,9 @@ export const App: React.FC = () => {
       onReplyPermission={(requestId, optionId) => {
         acpRef.current?.request("permission/reply", { requestId, optionId }).catch(() => {});
       }}
+      onReplyAllPermissions={() => {
+        acpRef.current?.request("permission/reply_all", {}).catch(() => {});
+      }}
       onRemoveChip={(id) => setContextChips((prev) => prev.filter((c) => c.id !== id))}
       onLocalSlash={handleLocalSlash}
       onShellOutput={(cmd, output) => {
@@ -618,6 +754,7 @@ export const App: React.FC = () => {
       onToggleCollapse={(msgId) =>
         setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, collapsed: !m.collapsed } : m)))
       }
+      onRestoreCheckpoint={handleRestoreCheckpoint}
     />
   );
 
@@ -676,6 +813,8 @@ export const App: React.FC = () => {
           conversations={conversations}
           onRefreshConversations={refreshConversations}
           onNewConversation={() => startNewSession(workspace)}
+          onOpenConversation={openConversation}
+          onForkConversation={forkConversation}
           onOpenChangedDiff={openChangedDiff}
           onAcceptChange={(p) => bridgeApi.changesAccept(p).then((r) => setChangedFiles(r.files))}
           onRevertChange={(p) => bridgeApi.changesRevert(p).then((r) => setChangedFiles(r.files))}
@@ -720,6 +859,24 @@ export const App: React.FC = () => {
                   connected={connected}
                 />
               )}
+              {leftView === "search" && (
+                <SearchPanel
+                  workspace={workspace}
+                  connected={connected}
+                  onJumpToMatch={openFileAndJump}
+                  onFilesReplaced={async (paths) => {
+                    for (const p of paths) {
+                      const open = tabs.find((t) => !t.isDiff && t.path === p);
+                      if (open) {
+                        const r = await bridgeApi.readFile(p);
+                        setTabs((prev) =>
+                          prev.map((t) => (t.id === open.id ? { ...t, content: r.content, savedContent: r.content, dirty: false } : t))
+                        );
+                      }
+                    }
+                  }}
+                />
+              )}
               {leftView === "git" && (
                 <GitPanel
                   workspace={workspace}
@@ -734,15 +891,41 @@ export const App: React.FC = () => {
                   <div className="panel-header">
                     <span>Conversations</span>
                   </div>
+                  <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
+                    <input
+                      className="input"
+                      style={{ padding: "4px 7px", fontSize: 11.5 }}
+                      placeholder="Filter saved threads..."
+                      value={convFilter}
+                      onChange={(e) => setConvFilter(e.target.value)}
+                    />
+                  </div>
                   <div className="panel-scroll" style={{ padding: 6 }}>
                     {conversations.length === 0 ? (
                       <div className="empty-state">No saved conversations.</div>
                     ) : (
-                      conversations.map((c) => (
-                        <div key={c.id} className="tree-row" title={c.line}>
-                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", fontSize: 11.5 }}>{c.line}</span>
-                        </div>
-                      ))
+                      conversations
+                        .filter((c) => {
+                          const q = convFilter.toLowerCase();
+                          return !q || c.title.toLowerCase().includes(q) || c.id.toLowerCase().includes(q);
+                        })
+                        .map((c) => (
+                          <div
+                            key={c.id}
+                            className={`tree-row ${sessionId === c.id ? "active" : ""}`}
+                            title={`${c.title}\n${c.modified} · ${c.size}`}
+                            onClick={() => openConversation(c.id)}
+                          >
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ overflow: "hidden", textOverflow: "ellipsis", fontSize: 11.5, color: "var(--text)" }}>
+                                {c.title}
+                              </div>
+                              <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                                {c.modified} {c.size ? `· ${c.size}` : ""}
+                              </div>
+                            </div>
+                          </div>
+                        ))
                     )}
                   </div>
                 </div>
@@ -814,6 +997,38 @@ export const App: React.FC = () => {
               onRegisterGetSelection={(fn) => {
                 getSelectionRef.current = fn;
               }}
+              onReloadFromDisk={(id) =>
+                setTabs((prev) =>
+                  prev.map((t) =>
+                    t.id === id && t.diskContent !== undefined
+                      ? { ...t, content: t.diskContent, savedContent: t.diskContent, dirty: false, diskChanged: false, diskContent: undefined }
+                      : t
+                  )
+                )
+              }
+              onViewDiskDiff={(tab) => {
+                const diffId = `diff:disk:${tab.path}`;
+                setTabs((prev) => [
+                  ...prev.filter((t) => t.id !== diffId),
+                  {
+                    id: diffId,
+                    path: tab.path,
+                    name: `${tab.name} (disk)`,
+                    content: "",
+                    savedContent: "",
+                    dirty: false,
+                    isDiff: true,
+                    diffSource: "agent",
+                    diffOriginal: tab.content,
+                    diffModified: tab.diskContent || "",
+                  },
+                ]);
+                setActiveTabId(diffId);
+              }}
+              onDismissDiskChange={(id) =>
+                setTabs((prev) => prev.map((t) => (t.id === id ? { ...t, diskChanged: false } : t)))
+              }
+              jumpTarget={jumpTarget}
             />
 
             {termOpen && (
@@ -824,6 +1039,12 @@ export const App: React.FC = () => {
                 onRegisterSender={(fn) => {
                   termSenderRef.current = fn;
                 }}
+                onJumpToProblem={openFileAndJump}
+                onFixWithAgent={(prompt) => {
+                  setRightOpen(true);
+                  handleSendPrompt(prompt);
+                }}
+                onProblemsCountChange={setProblemsCount}
               />
             )}
           </div>
@@ -848,12 +1069,37 @@ export const App: React.FC = () => {
         <div className="statusbar-group">
           <span>{gitStatus?.branch ? `⎇ ${gitStatus.branch}` : "Antigravity"}</span>
           <span>{connState === "connected" ? "Bridge OK" : "Offline"}</span>
+          {problemsCount > 0 && (
+            <button style={{ color: "var(--amber)", fontSize: 11 }} onClick={() => setTermOpen(true)}>
+              ⚠ {problemsCount}
+            </button>
+          )}
         </div>
         <div className="statusbar-group">
           <span>{models.find((m) => (m.modelId || m.id) === currentModelId)?.name || currentModelId || "No Model"}</span>
           <span>{changedFiles.length > 0 ? `${changedFiles.length} agent edits` : "UTF-8"}</span>
         </div>
       </footer>
+
+      <GoToLineModal
+        open={goToLineOpen}
+        onClose={() => setGoToLineOpen(false)}
+        onGo={(line) => {
+          const active = tabs.find((t) => t.id === activeTabId && !t.isDiff);
+          if (active) setJumpTarget({ path: active.path, line, col: 1, nonce: Date.now() });
+        }}
+      />
+
+      <SymbolOutlineModal
+        open={outlineOpen}
+        filePath={tabs.find((t) => t.id === activeTabId)?.path || ""}
+        content={tabs.find((t) => t.id === activeTabId)?.content || ""}
+        onClose={() => setOutlineOpen(false)}
+        onGo={(line) => {
+          const active = tabs.find((t) => t.id === activeTabId && !t.isDiff);
+          if (active) setJumpTarget({ path: active.path, line, col: 1, nonce: Date.now() });
+        }}
+      />
 
       <CommandPalette
         open={paletteOpen}

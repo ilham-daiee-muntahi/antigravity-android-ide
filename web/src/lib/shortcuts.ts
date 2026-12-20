@@ -8,6 +8,9 @@ export interface ShortcutDef {
 export const SHORTCUT_LIST: ShortcutDef[] = [
   { combo: "Ctrl+Shift+P", label: "Ctrl+Shift+P", description: "Command Palette", category: "General" },
   { combo: "Ctrl+P", label: "Ctrl+P", description: "Quick Open File", category: "Navigation" },
+  { combo: "Ctrl+Shift+F", label: "Ctrl+Shift+F", description: "Global Search & Replace", category: "Navigation" },
+  { combo: "Ctrl+G", label: "Ctrl+G", description: "Go to Line", category: "Navigation" },
+  { combo: "Ctrl+Shift+O", label: "Ctrl+Shift+O", description: "Go to Symbol in File", category: "Navigation" },
   { combo: "Ctrl+E", label: "Ctrl+E", description: "Toggle Agent Manager / IDE", category: "View" },
   { combo: "Ctrl+L", label: "Ctrl+L", description: "Toggle Agent Panel / Attach Selection", category: "Agent" },
   { combo: "Ctrl+I", label: "Ctrl+I", description: "Inline AI Command", category: "Agent" },
@@ -29,6 +32,9 @@ export function eventToCombo(e: KeyboardEvent): string | null {
   const lower = key.toLowerCase();
 
   if (shift && lower === "p") return "Ctrl+Shift+P";
+  if (shift && lower === "f") return "Ctrl+Shift+F";
+  if (shift && lower === "o") return "Ctrl+Shift+O";
+  if (!shift && lower === "g") return "Ctrl+G";
   if (!shift && lower === "p") return "Ctrl+P";
   if (!shift && lower === "e") return "Ctrl+E";
   if (!shift && lower === "l") return "Ctrl+L";

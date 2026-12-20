@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { Activity, Plus, Sparkles, TerminalSquare, X } from "lucide-react";
+import { Activity, AlertTriangle, Plus, Play, Sparkles, TerminalSquare, X } from "lucide-react";
 import { bridgeApi, wsBaseUrl } from "../lib/bridge";
+import type { DiagnosticItem } from "../types";
 
 interface TermSession {
   id: string;
@@ -16,6 +17,9 @@ interface Props {
   connected: boolean;
   onClose: () => void;
   onRegisterSender: (fn: (data: string) => void) => void;
+  onJumpToProblem: (filePath: string, line: number, col: number) => void;
+  onFixWithAgent: (prompt: string) => void;
+  onProblemsCountChange: (count: number) => void;
 }
 
 const SinglePtyTerminal: React.FC<{
@@ -125,13 +129,41 @@ const SinglePtyTerminal: React.FC<{
   );
 };
 
-export const TerminalPanel: React.FC<Props> = ({ workspace, connected, onClose, onRegisterSender }) => {
+export const TerminalPanel: React.FC<Props> = ({
+  workspace,
+  connected,
+  onClose,
+  onRegisterSender,
+  onJumpToProblem,
+  onFixWithAgent,
+  onProblemsCountChange,
+}) => {
   const [sessions, setSessions] = useState<TermSession[]>([
     { id: "bash-1", label: "bash", mode: "bash" },
     { id: "agy-1", label: "agy TUI", mode: "agy" },
   ]);
   const [activeId, setActiveId] = useState<string>("bash-1");
   const [usageText, setUsageText] = useState<string>("");
+  const [problemCmd, setProblemCmd] = useState<string>("");
+  const [problems, setProblems] = useState<DiagnosticItem[]>([]);
+  const [problemsRaw, setProblemsRaw] = useState<string>("");
+  const [problemsBusy, setProblemsBusy] = useState(false);
+
+  const runProblems = async () => {
+    if (!connected) return;
+    setProblemsBusy(true);
+    setProblemsRaw("");
+    try {
+      const res = await bridgeApi.problemsCheck(workspace, problemCmd.trim() || undefined);
+      setProblems(res.diagnostics || []);
+      setProblemsRaw(res.raw || (res.exitCode === 0 ? `✓ ${res.command} passed (0 issues)` : `Exit ${res.exitCode}`));
+      onProblemsCountChange((res.diagnostics || []).length);
+    } catch (err) {
+      setProblemsRaw((err as Error).message);
+    } finally {
+      setProblemsBusy(false);
+    }
+  };
 
   const addSession = (mode: "bash" | "agy") => {
     const id = `${mode}-${Date.now()}`;
@@ -181,6 +213,10 @@ export const TerminalPanel: React.FC<Props> = ({ workspace, connected, onClose, 
               )}
             </button>
           ))}
+          <button className={`term-tab ${activeId === "__problems__" ? "active" : ""}`} onClick={() => setActiveId("__problems__")}>
+            <AlertTriangle size={11} color={problems.length > 0 ? "var(--amber)" : "var(--text-muted)"} /> Problems
+            {problems.length > 0 ? ` (${problems.length})` : ""}
+          </button>
           <button className={`term-tab ${activeId === "__usage__" ? "active" : ""}`} onClick={openUsage}>
             <Activity size={11} color="var(--green)" /> Quota
           </button>
@@ -210,6 +246,75 @@ export const TerminalPanel: React.FC<Props> = ({ workspace, connected, onClose, 
             onRegisterSender={activeId === s.id ? onRegisterSender : undefined}
           />
         ))}
+        {activeId === "__problems__" && (
+          <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+            <div style={{ display: "flex", gap: 6, padding: "4px 6px", borderBottom: "1px solid var(--border)" }}>
+              <input
+                className="input"
+                style={{ padding: "3px 7px", fontSize: 11.5 }}
+                placeholder="Auto-detect checker (or enter command, e.g. tsc --noEmit)"
+                value={problemCmd}
+                onChange={(e) => setProblemCmd(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && runProblems()}
+              />
+              <button className="btn btn-primary" style={{ padding: "3px 9px", fontSize: 11 }} disabled={!connected || problemsBusy} onClick={runProblems}>
+                <Play size={11} /> {problemsBusy ? "..." : "Check"}
+              </button>
+              {problems.length > 0 && (
+                <button
+                  className="btn"
+                  style={{ padding: "3px 8px", fontSize: 11 }}
+                  onClick={() =>
+                    onFixWithAgent(
+                      `Fix these diagnostics in ${workspace}:\n` +
+                        problems
+                          .slice(0, 15)
+                          .map((p) => `- ${p.file}:${p.line}:${p.col} [${p.severity}] ${p.message}`)
+                          .join("\n")
+                    )
+                  }
+                >
+                  <Sparkles size={11} /> Fix All
+                </button>
+              )}
+            </div>
+            <div style={{ flex: 1, overflowY: "auto" }}>
+              {problems.length === 0 ? (
+                <pre style={{ padding: 10, fontFamily: "var(--font-mono)", fontSize: 11.5, color: "var(--text-dim)", whiteSpace: "pre-wrap" }}>
+                  {problemsRaw || "Tap Check to run workspace diagnostics (tsc / cargo / go vet / python)."}
+                </pre>
+              ) : (
+                problems.map((p, idx) => (
+                  <div
+                    key={`${p.absPath}-${p.line}-${idx}`}
+                    className="problem-row"
+                    onClick={() => onJumpToProblem(p.absPath, p.line, p.col)}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ color: p.severity === "error" ? "var(--red)" : "var(--amber)", fontWeight: 500 }}>
+                        {p.code ? `[${p.code}] ` : ""}
+                        {p.message}
+                      </div>
+                      <div style={{ fontSize: 10.5, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+                        {p.file}:{p.line}:{p.col}
+                      </div>
+                    </div>
+                    <button
+                      className="btn"
+                      style={{ padding: "2px 6px", fontSize: 10.5, flexShrink: 0 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFixWithAgent(`Fix this error in ${p.absPath} at line ${p.line}, col ${p.col}: ${p.message}`);
+                      }}
+                    >
+                      <Sparkles size={10} /> Fix
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
         {activeId === "__usage__" && (
           <pre style={{ padding: 10, fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--text-dim)", whiteSpace: "pre-wrap", height: "100%", overflow: "auto" }}>
             {usageText}

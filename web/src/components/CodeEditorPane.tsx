@@ -16,8 +16,9 @@ import { json } from "@codemirror/lang-json";
 import { markdown } from "@codemirror/lang-markdown";
 import { xml } from "@codemirror/lang-xml";
 import { yaml } from "@codemirror/lang-yaml";
+import { marked } from "marked";
 import { diffLines } from "diff";
-import { Check, FileCode2, Save, Sparkles, X } from "lucide-react";
+import { Check, Eye, FileCode2, RefreshCw, Save, Sparkles, X } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
 import type { EditorTab } from "../types";
 
@@ -106,6 +107,10 @@ interface Props {
   onCloseInlineAi: () => void;
   onApplyInlineAi: (tabId: string, original: string, modified: string, isSelection: boolean, from: number, to: number) => void;
   onRegisterGetSelection: (fn: () => { filePath: string; text: string; from: number; to: number } | null) => void;
+  onReloadFromDisk: (id: string) => void;
+  onViewDiskDiff: (tab: EditorTab) => void;
+  onDismissDiskChange: (id: string) => void;
+  jumpTarget?: { path: string; line: number; col?: number; nonce: number } | null;
 }
 
 export const CodeEditorPane: React.FC<Props> = ({
@@ -125,6 +130,10 @@ export const CodeEditorPane: React.FC<Props> = ({
   onCloseInlineAi,
   onApplyInlineAi,
   onRegisterGetSelection,
+  onReloadFromDisk,
+  onViewDiskDiff,
+  onDismissDiskChange,
+  jumpTarget,
 }) => {
   const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) || null, [tabs, activeTabId]);
   const cmHostRef = useRef<HTMLDivElement | null>(null);
@@ -132,6 +141,10 @@ export const CodeEditorPane: React.FC<Props> = ({
   const [aiInstruction, setAiInstruction] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState("");
+  const [previewOpen, setPreviewOpen] = useState(false);
+
+  const previewExt = activeTab?.path.split(".").pop()?.toLowerCase() || "";
+  const canPreview = Boolean(activeTab && !activeTab.isDiff && ["md", "markdown", "html", "htm"].includes(previewExt));
 
   useEffect(() => {
     onRegisterGetSelection(() => {
@@ -183,6 +196,34 @@ export const CodeEditorPane: React.FC<Props> = ({
       viewRef.current = null;
     };
   }, [activeTab?.id, activeTab?.isDiff, fontSize, wordWrap]);
+
+  // Sync external clean disk reloads into CodeMirror without resetting cursor unnecessarily
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !activeTab || activeTab.isDiff) return;
+    const current = view.state.doc.toString();
+    if (current !== activeTab.content && !activeTab.dirty) {
+      view.dispatch({
+        changes: { from: 0, to: current.length, insert: activeTab.content },
+      });
+    }
+  }, [activeTab?.content, activeTab?.dirty, activeTab?.isDiff]);
+
+  // Programmatic Go-to-Line / Search / Outline / Problems jump
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !activeTab || !jumpTarget || activeTab.path !== jumpTarget.path) return;
+    const lineCount = view.state.doc.lines;
+    const targetLine = Math.max(1, Math.min(jumpTarget.line, lineCount));
+    const lineInfo = view.state.doc.line(targetLine);
+    const colOffset = Math.max(0, (jumpTarget.col || 1) - 1);
+    const pos = Math.min(lineInfo.to, lineInfo.from + colOffset);
+    view.dispatch({
+      selection: { anchor: pos, head: lineInfo.to },
+      effects: EditorView.scrollIntoView(pos, { y: "center" }),
+    });
+    view.focus();
+  }, [jumpTarget?.nonce, activeTab?.id]);
 
   const diffRows = useMemo(() => {
     if (!activeTab?.isDiff) return [];
@@ -270,16 +311,44 @@ export const CodeEditorPane: React.FC<Props> = ({
       {activeTab && (
         <div className="breadcrumbs">
           <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activeTab.path}</span>
-          {!activeTab.isDiff && (
-            <button
-              className="btn"
-              style={{ padding: "1px 7px", fontSize: 11 }}
-              onClick={() => onSaveTab(activeTab.id)}
-              disabled={!activeTab.dirty}
-            >
-              <Save size={11} /> Save
+          <div style={{ display: "flex", gap: 4 }}>
+            {canPreview && (
+              <button
+                className={`btn ${previewOpen ? "btn-primary" : ""}`}
+                style={{ padding: "1px 7px", fontSize: 11 }}
+                onClick={() => setPreviewOpen((v) => !v)}
+              >
+                <Eye size={11} /> Preview
+              </button>
+            )}
+            {!activeTab.isDiff && (
+              <button
+                className="btn"
+                style={{ padding: "1px 7px", fontSize: 11 }}
+                onClick={() => onSaveTab(activeTab.id)}
+                disabled={!activeTab.dirty}
+              >
+                <Save size={11} /> Save
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab?.diskChanged && !activeTab.isDiff && (
+        <div className="disk-banner">
+          <span>File changed on disk by Agent / external edit.</span>
+          <div style={{ display: "flex", gap: 5 }}>
+            <button className="btn" style={{ padding: "2px 7px", fontSize: 11 }} onClick={() => onViewDiskDiff(activeTab)}>
+              View Diff
             </button>
-          )}
+            <button className="btn btn-primary" style={{ padding: "2px 7px", fontSize: 11 }} onClick={() => onReloadFromDisk(activeTab.id)}>
+              <RefreshCw size={11} /> Reload
+            </button>
+            <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={() => onDismissDiskChange(activeTab.id)}>
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -341,6 +410,22 @@ export const CodeEditorPane: React.FC<Props> = ({
             ))}
           </div>
         </>
+      ) : canPreview && previewOpen ? (
+        <div className="preview-split">
+          <div className="cm-host" style={{ flex: 1, minWidth: 0 }} ref={cmHostRef} />
+          <div className="preview-pane">
+            {previewExt === "html" || previewExt === "htm" ? (
+              <iframe title="HTML Preview" sandbox="allow-scripts" srcDoc={activeTab?.content || ""} />
+            ) : (
+              <div
+                className="msg-agent"
+                dangerouslySetInnerHTML={{
+                  __html: marked.parse(activeTab?.content || "", { async: false }) as string,
+                }}
+              />
+            )}
+          </div>
+        </div>
       ) : (
         <div className="cm-host" ref={cmHostRef} />
       )}

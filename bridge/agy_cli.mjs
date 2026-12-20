@@ -60,12 +60,101 @@ function parseConversationsList(text) {
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
+    const match = trimmed.match(
+      /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+(\S+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s*(.*)$/i
+    );
+    if (match) {
+      items.push({
+        id: match[1],
+        size: match[2],
+        modified: match[3],
+        status: match[4],
+        title: (match[5] || "").trim() || "(untitled)",
+        line: trimmed,
+      });
+      continue;
+    }
     const uuidMatch = trimmed.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
     if (uuidMatch) {
-      items.push({ id: uuidMatch[1], line: trimmed });
+      items.push({ id: uuidMatch[1], size: "", modified: "", status: "", title: trimmed, line: trimmed });
     }
   }
+  items.sort((a, b) => (b.modified || "").localeCompare(a.modified || ""));
   return items;
+}
+
+export async function readConversationTranscript(conversationId, maxItems = 120) {
+  const safeId = path.basename(String(conversationId || "").trim());
+  if (!safeId) throw new Error("conversationId required");
+  const transcriptPath = path.join(BRAIN_DIR, safeId, ".system_generated", "logs", "transcript.jsonl");
+  const stat = await fs.stat(transcriptPath);
+  const maxBytes = 2 * 1024 * 1024;
+  let text = "";
+  let truncated = false;
+  if (stat.size > maxBytes * 2) {
+    truncated = true;
+    const fh = await fs.open(transcriptPath, "r");
+    try {
+      const buf = Buffer.alloc(maxBytes);
+      const { bytesRead } = await fh.read(buf, 0, maxBytes, stat.size - maxBytes);
+      text = buf.subarray(0, bytesRead).toString("utf8");
+      const firstNl = text.indexOf("\n");
+      if (firstNl !== -1) text = text.slice(firstNl + 1);
+    } finally {
+      await fh.close();
+    }
+  } else {
+    text = await fs.readFile(transcriptPath, "utf8");
+  }
+
+  const lines = text.split("\n").filter(Boolean);
+  const messages = [];
+  for (let i = 0; i < lines.length; i++) {
+    let o;
+    try {
+      o = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    const step = o.step_index ?? i;
+    if (o.type === "USER_INPUT") {
+      let raw = String(o.content || "");
+      const m = raw.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/);
+      const body = m ? m[1].trim() : raw.trim();
+      if (body) messages.push({ id: `tr_u_${step}`, kind: "user", text: body });
+    } else if (o.type === "PLANNER_RESPONSE") {
+      if (o.thinking && String(o.thinking).trim()) {
+        messages.push({ id: `tr_th_${step}`, kind: "thought", text: String(o.thinking).trim(), collapsed: true });
+      }
+      if (Array.isArray(o.tool_calls)) {
+        for (let t = 0; t < o.tool_calls.length; t++) {
+          const tc = o.tool_calls[t];
+          if (!tc) continue;
+          messages.push({
+            id: `tr_tc_${step}_${t}`,
+            kind: "tool",
+            toolCallId: `tr_tc_${step}_${t}`,
+            title: String(tc.name || "tool"),
+            status: "completed",
+            rawInput: tc.args,
+            text: "",
+            collapsed: true,
+          });
+        }
+      }
+      if (o.content && String(o.content).trim()) {
+        messages.push({ id: `tr_a_${step}`, kind: "agent", text: String(o.content).trim() });
+      }
+    }
+  }
+
+  const sliced = messages.length > maxItems ? messages.slice(messages.length - maxItems) : messages;
+  return {
+    id: safeId,
+    messages: sliced,
+    totalLines: lines.length,
+    truncated: truncated || messages.length > maxItems,
+  };
 }
 
 export async function listMcpServers() {

@@ -1,12 +1,16 @@
 package com.antigravity.ide
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import android.view.KeyEvent
 import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -27,6 +31,39 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var termuxLauncher: TermuxBridgeLauncher
     private val prefs by lazy { getSharedPreferences("agy_ide_prefs", Context.MODE_PRIVATE) }
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val filePickerLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val cb = filePathCallback
+            filePathCallback = null
+            if (cb == null) return@registerForActivityResult
+            if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+                val clip = result.data?.clipData
+                val uris = if (clip != null) {
+                    Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                } else {
+                    result.data?.data?.let { arrayOf(it) }
+                }
+                cb.onReceiveValue(uris)
+            } else {
+                cb.onReceiveValue(null)
+            }
+        }
+
+    private val voiceLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == Activity.RESULT_OK) {
+                val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                val spoken = matches?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank()) {
+                    val escaped = spoken.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+                    runOnUiThread {
+                        webView.evaluateJavascript("window.__agyOnVoiceResult && window.__agyOnVoiceResult('$escaped')", null)
+                    }
+                }
+            }
+        }
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -68,7 +105,27 @@ class MainActivity : AppCompatActivity() {
             settings.loadWithOverviewMode = true
             settings.setSupportZoom(false)
 
-            webChromeClient = WebChromeClient()
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?,
+                ): Boolean {
+                    this@MainActivity.filePathCallback?.onReceiveValue(null)
+                    this@MainActivity.filePathCallback = filePathCallback
+                    return try {
+                        val intent = fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "image/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        filePickerLauncher.launch(intent)
+                        true
+                    } catch (_: Exception) {
+                        this@MainActivity.filePathCallback = null
+                        false
+                    }
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
                     view: WebView,
@@ -165,6 +222,9 @@ class MainActivity : AppCompatActivity() {
         val shift = event.isShiftPressed
         return when (event.keyCode) {
             KeyEvent.KEYCODE_P -> if (shift) "Ctrl+Shift+P" else "Ctrl+P"
+            KeyEvent.KEYCODE_F -> if (shift) "Ctrl+Shift+F" else null
+            KeyEvent.KEYCODE_O -> if (shift) "Ctrl+Shift+O" else null
+            KeyEvent.KEYCODE_G -> if (!shift) "Ctrl+G" else null
             KeyEvent.KEYCODE_E -> if (!shift) "Ctrl+E" else null
             KeyEvent.KEYCODE_L -> if (!shift) "Ctrl+L" else null
             KeyEvent.KEYCODE_I -> if (!shift) "Ctrl+I" else null
@@ -224,6 +284,20 @@ class MainActivity : AppCompatActivity() {
         fun requestTermuxPermission() {
             runOnUiThread {
                 permissionLauncher.launch(TermuxBridgeLauncher.PERMISSION_RUN_COMMAND)
+            }
+        }
+
+        @JavascriptInterface
+        fun startVoiceInput(): Boolean {
+            return try {
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your prompt...")
+                }
+                runOnUiThread { voiceLauncher.launch(intent) }
+                true
+            } catch (_: Exception) {
+                false
             }
         }
     }

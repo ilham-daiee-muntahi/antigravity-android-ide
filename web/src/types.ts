@@ -18,6 +18,8 @@ export interface EditorTab {
   diffModified?: string;
   diffSource?: "git" | "agent" | "inline";
   inlineRange?: { from: number; to: number };
+  diskChanged?: boolean;
+  diskContent?: string;
 }
 
 export interface GitFileItem {
@@ -87,6 +89,49 @@ export interface AgentMessageItem {
   rawOutput?: unknown;
   toolCallId?: string;
   collapsed?: boolean;
+  checkpointId?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  size: string;
+  modified: string;
+  status: string;
+  title: string;
+  line: string;
+}
+
+export interface SearchFileGroup {
+  path: string;
+  relPath: string;
+  matches: { line: number; col: number; text: string }[];
+}
+
+export interface DiagnosticItem {
+  file: string;
+  absPath: string;
+  line: number;
+  col: number;
+  severity: "error" | "warning" | "info";
+  code: string;
+  message: string;
+}
+
+export interface ImageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  base64: string;
+}
+
+export interface CheckpointInfo {
+  id: string;
+  sessionId: string;
+  label: string;
+  ts: number;
+  fileCount: number;
+  files: string[];
 }
 
 export interface ContextChip {
@@ -96,5 +141,5 @@ export interface ContextChip {
   content: string;
 }
 
-export type ActivityView = "explorer" | "git" | "plugins" | "conversations" | "settings";
+export type ActivityView = "explorer" | "search" | "git" | "plugins" | "conversations" | "settings";
 export type BridgeConnState = "connected" | "connecting" | "disconnected";

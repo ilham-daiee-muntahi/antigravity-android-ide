@@ -1,17 +1,19 @@
 import React, { useEffect, useState } from "react";
 import { marked } from "marked";
-import { Check, FileDiff, FileText, FolderGit2, MessageSquare, Plus, RefreshCw, X } from "lucide-react";
+import { Check, FileDiff, FileText, FolderGit2, GitFork, MessageSquare, Plus, RefreshCw, X } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
-import type { ChangedFile } from "../types";
+import type { ChangedFile, ConversationSummary } from "../types";
 
 interface Props {
   workspace: string;
   sessionId: string | null;
   connected: boolean;
   changedFiles: ChangedFile[];
-  conversations: { id: string; line: string }[];
+  conversations: ConversationSummary[];
   onRefreshConversations: () => void;
   onNewConversation: () => void;
+  onOpenConversation: (id: string) => void;
+  onForkConversation: (id: string) => void;
   onOpenChangedDiff: (file: ChangedFile) => void;
   onAcceptChange: (path?: string) => void;
   onRevertChange: (path?: string) => void;
@@ -27,6 +29,8 @@ export const AgentManagerView: React.FC<Props> = ({
   conversations,
   onRefreshConversations,
   onNewConversation,
+  onOpenConversation,
+  onForkConversation,
   onOpenChangedDiff,
   onAcceptChange,
   onRevertChange,
@@ -34,8 +38,14 @@ export const AgentManagerView: React.FC<Props> = ({
   children,
 }) => {
   const [auxTab, setAuxTab] = useState<"changes" | "artifacts">("changes");
+  const [convFilter, setConvFilter] = useState("");
   const [artifacts, setArtifacts] = useState<{ name: string; path: string; size: number }[]>([]);
   const [artifactContent, setArtifactContent] = useState<{ name: string; content: string } | null>(null);
+
+  const filteredConvs = conversations.filter((c) => {
+    const q = convFilter.toLowerCase();
+    return !q || c.title.toLowerCase().includes(q) || c.id.toLowerCase().includes(q);
+  });
 
   const loadArtifacts = async () => {
     if (!connected || !sessionId) return;
@@ -77,18 +87,46 @@ export const AgentManagerView: React.FC<Props> = ({
             <RefreshCw size={12} />
           </button>
         </div>
+        <div style={{ padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
+          <input
+            className="input"
+            style={{ padding: "4px 7px", fontSize: 11.5 }}
+            placeholder="Search conversations..."
+            value={convFilter}
+            onChange={(e) => setConvFilter(e.target.value)}
+          />
+        </div>
         <div className="panel-scroll" style={{ padding: 4 }}>
-          {conversations.length === 0 ? (
-            <div style={{ padding: 10, fontSize: 11.5, color: "var(--text-muted)" }}>No saved conversations loaded.</div>
+          {filteredConvs.length === 0 ? (
+            <div style={{ padding: 10, fontSize: 11.5, color: "var(--text-muted)" }}>No matching conversations.</div>
           ) : (
-            conversations.map((c) => (
+            filteredConvs.map((c) => (
               <div
                 key={c.id}
                 className={`tree-row ${sessionId === c.id ? "active" : ""}`}
-                title={c.line}
+                title={`${c.title}\n${c.modified} · ${c.size}`}
+                onClick={() => onOpenConversation(c.id)}
               >
                 <MessageSquare size={12} color="var(--text-muted)" />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", fontSize: 11.5 }}>{c.line}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ overflow: "hidden", textOverflow: "ellipsis", fontSize: 11.5, color: "var(--text)" }}>
+                    {c.title}
+                  </div>
+                  <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                    {c.modified} {c.size ? `· ${c.size}` : ""}
+                  </div>
+                </div>
+                <button
+                  className="icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  title="Fork conversation"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onForkConversation(c.id);
+                  }}
+                >
+                  <GitFork size={11} />
+                </button>
               </div>
             ))
           )}

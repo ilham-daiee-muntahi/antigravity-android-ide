@@ -21,6 +21,8 @@ export class AcpBridge {
     this.changedFiles = new Map(); // filePath -> { sessionId, path, original, modified, existed, ts }
     this.pendingPermissions = new Map(); // requestId -> { resolve, reject, payload }
     this.terminals = new Map(); // terminalId -> { proc, output, exitCode, exited, waiters }
+    this.checkpoints = []; // [{ id, sessionId, label, ts, files: Map<path, { original, existed }> }]
+    this.activeCheckpointId = null;
   }
 
   async ensureStarted() {
@@ -204,6 +206,12 @@ export class AcpBridge {
       } catch {
         existed = false;
       }
+      if (this.activeCheckpointId) {
+        const cp = this.checkpoints.find((c) => c.id === this.activeCheckpointId);
+        if (cp && !cp.files.has(filePath)) {
+          cp.files.set(filePath, { original, existed });
+        }
+      }
       const prev = this.changedFiles.get(filePath);
       await fs.mkdir(path.dirname(filePath), { recursive: true });
       await fs.writeFile(filePath, content, "utf8");
@@ -217,6 +225,8 @@ export class AcpBridge {
       };
       this.changedFiles.set(filePath, entry);
       this.broadcast({ type: "changed_files_update", files: this.listChangedFiles() });
+      this.broadcast({ type: "file_changed_on_disk", path: filePath, content });
+      this.broadcast({ type: "checkpoints_update", checkpoints: this.listCheckpoints() });
       this._sendResponse(id, {});
       return;
     }
@@ -345,6 +355,72 @@ export class AcpBridge {
     return true;
   }
 
+  resolveAllPermissions(preferredOptionId = "") {
+    const entries = Array.from(this.pendingPermissions.entries());
+    let resolved = 0;
+    for (const [reqId, item] of entries) {
+      const opts = item.payload?.options || [];
+      let chosen = preferredOptionId;
+      if (!chosen) {
+        const allow = opts.find((o) => /allow|approve|once|always/i.test(o.optionId || o.name || ""));
+        chosen = allow ? allow.optionId : opts[0]?.optionId || "allow_once";
+      }
+      if (this.resolvePermission(reqId, chosen)) resolved++;
+    }
+    return resolved;
+  }
+
+  beginCheckpoint(sessionId, checkpointId, label = "") {
+    if (!checkpointId) return;
+    this.activeCheckpointId = checkpointId;
+    if (!this.checkpoints.some((c) => c.id === checkpointId)) {
+      this.checkpoints.push({
+        id: checkpointId,
+        sessionId: sessionId || "",
+        label: String(label || "").slice(0, 80),
+        ts: Date.now(),
+        files: new Map(),
+      });
+    }
+  }
+
+  listCheckpoints() {
+    return this.checkpoints.map((c) => ({
+      id: c.id,
+      sessionId: c.sessionId,
+      label: c.label,
+      ts: c.ts,
+      fileCount: c.files.size,
+      files: Array.from(c.files.keys()),
+    }));
+  }
+
+  async restoreCheckpoint(checkpointId) {
+    const idx = this.checkpoints.findIndex((c) => c.id === checkpointId);
+    if (idx === -1) return { restored: [], checkpoints: this.listCheckpoints() };
+
+    const restoredSet = new Set();
+    for (let i = this.checkpoints.length - 1; i >= idx; i--) {
+      const cp = this.checkpoints[i];
+      for (const [filePath, snap] of cp.files.entries()) {
+        if (snap.existed) {
+          await fs.mkdir(path.dirname(filePath), { recursive: true });
+          await fs.writeFile(filePath, snap.original, "utf8");
+          this.broadcast({ type: "file_changed_on_disk", path: filePath, content: snap.original });
+        } else {
+          await fs.rm(filePath, { force: true });
+        }
+        this.changedFiles.delete(filePath);
+        restoredSet.add(filePath);
+      }
+    }
+    this.checkpoints = this.checkpoints.slice(0, idx);
+    this.activeCheckpointId = null;
+    this.broadcast({ type: "changed_files_update", files: this.listChangedFiles() });
+    this.broadcast({ type: "checkpoints_update", checkpoints: this.listCheckpoints() });
+    return { restored: Array.from(restoredSet), checkpoints: this.listCheckpoints() };
+  }
+
   async newSession(cwd) {
     await this.ensureStarted();
     const result = await this._sendRequest("session/new", {
@@ -377,11 +453,17 @@ export class AcpBridge {
 
   async loadSession(sessionId, cwd) {
     await this.ensureStarted();
-    const result = await this._sendRequest("session/load", {
+    const params = {
       sessionId,
       cwd: cwd || "/storage/emulated/0/Code/projects",
       mcpServers: [],
-    });
+    };
+    let result;
+    try {
+      result = await this._sendRequest("session/load", params);
+    } catch {
+      result = await this._sendRequest("session/resume", params);
+    }
     const state = {
       sessionId,
       cwd: cwd || "/storage/emulated/0/Code/projects",
@@ -396,12 +478,44 @@ export class AcpBridge {
     return state;
   }
 
-  async prompt(sessionId, promptItems) {
+  async forkSession(sessionId, cwd) {
     await this.ensureStarted();
-    return this._sendRequest("session/prompt", {
+    const result = await this._sendRequest("session/fork", {
       sessionId,
-      prompt: promptItems,
+      cwd: cwd || "/storage/emulated/0/Code/projects",
+      mcpServers: [],
     });
+    const newId = result.sessionId || sessionId;
+    const state = {
+      sessionId: newId,
+      cwd: cwd || "/storage/emulated/0/Code/projects",
+      models: result?.models?.availableModels || this.sessions.get(sessionId)?.models || [],
+      currentModelId: result?.models?.currentModelId || this.sessions.get(sessionId)?.currentModelId || "",
+      modes: result?.modes?.availableModes || this.sessions.get(sessionId)?.modes || [],
+      currentModeId: result?.modes?.currentModeId || "default",
+      commands: this.sessions.get(sessionId)?.commands || [],
+      usage: { used: 0, size: 1048576 },
+    };
+    this.sessions.set(newId, state);
+    return state;
+  }
+
+  async prompt(sessionId, promptItems, checkpointId = "", label = "") {
+    await this.ensureStarted();
+    if (checkpointId) {
+      this.beginCheckpoint(sessionId, checkpointId, label);
+    }
+    try {
+      return await this._sendRequest("session/prompt", {
+        sessionId,
+        prompt: promptItems,
+      });
+    } finally {
+      if (this.activeCheckpointId === checkpointId) {
+        this.activeCheckpointId = null;
+      }
+      this.broadcast({ type: "checkpoints_update", checkpoints: this.listCheckpoints() });
+    }
   }
 
   async cancel(sessionId) {
@@ -465,6 +579,7 @@ export class AcpBridge {
       sessions: Array.from(this.sessions.values()),
       pendingPermissions: Array.from(this.pendingPermissions.values()).map((p) => p.payload),
       changedFiles: this.listChangedFiles(),
+      checkpoints: this.listCheckpoints(),
     };
   }
 

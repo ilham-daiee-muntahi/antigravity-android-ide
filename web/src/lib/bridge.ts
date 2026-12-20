@@ -1,11 +1,16 @@
 import type {
+  AgentMessageItem,
   AgyModel,
   AgyMode,
   BridgeConnState,
   ChangedFile,
+  CheckpointInfo,
+  ConversationSummary,
+  DiagnosticItem,
   FsEntry,
   GitStatus,
   PermissionRequest,
+  SearchFileGroup,
   SlashCommand,
 } from "../types";
 
@@ -20,6 +25,7 @@ export interface AndroidBridgeInterface {
   openTermux(): void;
   hasTermuxPermission(): boolean;
   requestTermuxPermission(): void;
+  startVoiceInput(): boolean;
 }
 
 declare global {
@@ -27,6 +33,7 @@ declare global {
     AndroidBridge?: AndroidBridgeInterface;
     __agyDispatchShortcut?: (combo: string) => void;
     __agyOnTermuxResult?: (payload: string) => void;
+    __agyOnVoiceResult?: (text: string) => void;
     __agyHandleBack?: () => boolean;
   }
 }
@@ -178,7 +185,45 @@ export const bridgeApi = {
   agyModels: (refresh = false) =>
     apiFetch<{ models: AgyModel[] }>(`/api/agy/models${refresh ? "?refresh=1" : ""}`),
   agyConversations: () =>
-    apiFetch<{ raw: string; items: { id: string; line: string }[] }>("/api/agy/conversations"),
+    apiFetch<{ raw: string; items: ConversationSummary[] }>("/api/agy/conversations"),
+  agyTranscript: (conversationId: string, max = 120) =>
+    apiFetch<{ id: string; messages: AgentMessageItem[]; totalLines: number; truncated: boolean }>(
+      `/api/agy/conversations/transcript?id=${encodeURIComponent(conversationId)}&max=${max}`
+    ),
+  searchWorkspace: (payload: {
+    root: string;
+    query: string;
+    isRegex?: boolean;
+    caseSensitive?: boolean;
+    includeGlob?: string;
+  }) =>
+    apiFetch<{ files: SearchFileGroup[]; totalMatches: number; engine: string }>("/api/search", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  replaceWorkspace: (payload: {
+    root: string;
+    query: string;
+    replacement: string;
+    isRegex?: boolean;
+    caseSensitive?: boolean;
+    filePaths?: string[];
+  }) =>
+    apiFetch<{ replacedFiles: number; totalReplacements: number; updatedPaths: string[] }>("/api/search/replace", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  problemsCheck: (cwd: string, command?: string) =>
+    apiFetch<{ command: string; exitCode: number; raw: string; diagnostics: DiagnosticItem[] }>("/api/problems/check", {
+      method: "POST",
+      body: JSON.stringify({ cwd, command }),
+    }),
+  checkpoints: () => apiFetch<{ checkpoints: CheckpointInfo[] }>("/api/checkpoints"),
+  restoreCheckpoint: (checkpointId: string) =>
+    apiFetch<{ restored: string[]; checkpoints: CheckpointInfo[] }>("/api/checkpoints/restore", {
+      method: "POST",
+      body: JSON.stringify({ checkpointId }),
+    }),
   agyMcp: () => apiFetch<{ raw: string; servers: Record<string, unknown> }>("/api/agy/mcp"),
   agyMcpMutate: (action: string, args: string[]) =>
     apiFetch<{ output: string }>("/api/agy/mcp", { method: "POST", body: JSON.stringify({ action, args }) }),

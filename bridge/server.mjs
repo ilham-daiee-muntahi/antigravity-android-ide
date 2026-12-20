@@ -17,10 +17,13 @@ import {
   mutateMcp,
   mutatePlugin,
   readArtifact,
+  readConversationTranscript,
   readSettings,
   runInlineEdit,
   writeSettings,
 } from "./agy_cli.mjs";
+import { runProblemsCheck } from "./problems.mjs";
+import { replaceInWorkspace, searchWorkspace } from "./search.mjs";
 import {
   getGitBranches,
   getGitDiff,
@@ -361,6 +364,40 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, await listConversations());
   }
 
+  if (pathname === "/api/agy/conversations/transcript" && method === "GET") {
+    const convId = urlObj.searchParams.get("id") || "";
+    const maxItems = Math.min(300, Math.max(20, Number(urlObj.searchParams.get("max") || 120)));
+    return sendJson(res, 200, await readConversationTranscript(convId, maxItems));
+  }
+
+  // --- Global Search & Replace ---
+  if (pathname === "/api/search" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await searchWorkspace(body));
+  }
+
+  if (pathname === "/api/search/replace" && method === "POST") {
+    const body = await readBody(req);
+    const result = await replaceInWorkspace(body);
+    return sendJson(res, 200, result);
+  }
+
+  // --- Problems Checker ---
+  if (pathname === "/api/problems/check" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await runProblemsCheck(body));
+  }
+
+  // --- Checkpoints ---
+  if (pathname === "/api/checkpoints" && method === "GET") {
+    return sendJson(res, 200, { checkpoints: acp.listCheckpoints() });
+  }
+
+  if (pathname === "/api/checkpoints/restore" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await acp.restoreCheckpoint(body.checkpointId));
+  }
+
   if (pathname === "/api/agy/mcp" && method === "GET") {
     return sendJson(res, 200, await listMcpServers());
   }
@@ -494,8 +531,11 @@ function handleAcpWebSocket(ws) {
         case "session/load":
           reply(true, await acp.loadSession(msg.sessionId, msg.cwd));
           break;
+        case "session/fork":
+          reply(true, await acp.forkSession(msg.sessionId, msg.cwd));
+          break;
         case "session/prompt":
-          reply(true, await acp.prompt(msg.sessionId, msg.prompt));
+          reply(true, await acp.prompt(msg.sessionId, msg.prompt, msg.checkpointId || "", msg.label || ""));
           break;
         case "session/cancel":
           await acp.cancel(msg.sessionId);
@@ -509,6 +549,12 @@ function handleAcpWebSocket(ws) {
           break;
         case "permission/reply":
           reply(true, { resolved: acp.resolvePermission(msg.requestId, msg.optionId) });
+          break;
+        case "permission/reply_all":
+          reply(true, { resolved: acp.resolveAllPermissions(msg.optionId || "") });
+          break;
+        case "checkpoint/restore":
+          reply(true, await acp.restoreCheckpoint(msg.checkpointId));
           break;
         case "changes/accept":
           reply(true, { files: acp.acceptChange(msg.path) });

@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import {
+  ArrowDown,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
+  Image as ImageIcon,
+  Mic,
   Plus,
+  RotateCcw,
   Send,
   ShieldAlert,
   Sparkles,
@@ -19,7 +23,9 @@ import type {
   AgentMessageItem,
   AgyModel,
   AgyMode,
+  CheckpointInfo,
   ContextChip,
+  ImageAttachment,
   PermissionRequest,
   SlashCommand,
 } from "../types";
@@ -38,16 +44,19 @@ interface Props {
   busy: boolean;
   permissions: PermissionRequest[];
   contextChips: ContextChip[];
+  checkpoints: CheckpointInfo[];
   onNewConversation: () => void;
   onChangeModel: (modelId: string) => void;
   onChangeMode: (modeId: string) => void;
-  onSendPrompt: (text: string) => void;
+  onSendPrompt: (text: string, images: ImageAttachment[]) => void;
   onCancel: () => void;
   onReplyPermission: (requestId: string, optionId: string) => void;
+  onReplyAllPermissions: () => void;
   onRemoveChip: (id: string) => void;
   onLocalSlash: (cmd: string) => boolean;
   onShellOutput: (cmd: string, output: string) => void;
   onToggleCollapse: (msgId: string) => void;
+  onRestoreCheckpoint: (checkpointId: string) => void;
 }
 
 const LOCAL_COMMANDS: SlashCommand[] = [
@@ -57,6 +66,31 @@ const LOCAL_COMMANDS: SlashCommand[] = [
   { name: "mcp", description: "Open Plugins & MCP Manager" },
   { name: "plugins", description: "Open Plugins & MCP Manager" },
 ];
+
+type GroupedNode =
+  | { kind: "single"; item: AgentMessageItem }
+  | { kind: "steps"; id: string; items: AgentMessageItem[] };
+
+function groupMessages(messages: AgentMessageItem[]): GroupedNode[] {
+  const out: GroupedNode[] = [];
+  let stepBuf: AgentMessageItem[] = [];
+  const flush = () => {
+    if (stepBuf.length > 0) {
+      out.push({ kind: "steps", id: `steps_${stepBuf[0].id}`, items: stepBuf });
+      stepBuf = [];
+    }
+  };
+  for (const m of messages) {
+    if (m.kind === "thought" || m.kind === "tool" || m.kind === "plan") {
+      stepBuf.push(m);
+    } else {
+      flush();
+      out.push({ kind: "single", item: m });
+    }
+  }
+  flush();
+  return out;
+}
 
 export const AgentPanel: React.FC<Props> = ({
   workspace,
@@ -72,29 +106,68 @@ export const AgentPanel: React.FC<Props> = ({
   busy,
   permissions,
   contextChips,
+  checkpoints,
   onNewConversation,
   onChangeModel,
   onChangeMode,
   onSendPrompt,
   onCancel,
   onReplyPermission,
+  onReplyAllPermissions,
   onRemoveChip,
   onLocalSlash,
   onShellOutput,
   onToggleCollapse,
+  onRestoreCheckpoint,
 }) => {
   const [input, setInput] = useState("");
+  const [images, setImages] = useState<ImageAttachment[]>([]);
   const [acMode, setAcMode] = useState<"slash" | "mention" | null>(null);
   const [acQuery, setAcQuery] = useState("");
   const [acFiles, setAcFiles] = useState<{ name: string; path: string; relPath: string }[]>([]);
   const [acIdx, setAcIdx] = useState(0);
   const [lastEscTs, setLastEscTs] = useState(0);
+  const [openTrays, setOpenTrays] = useState<Record<string, boolean>>({});
+  const [nearBottom, setNearBottom] = useState(true);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    window.__agyOnVoiceResult = (spoken: string) => {
+      if (spoken) setInput((prev) => (prev ? `${prev} ${spoken}` : spoken));
+    };
+  }, []);
+
+  const handleScroll = () => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, permissions, busy]);
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setNearBottom(dist < 72);
+  };
+
+  useEffect(() => {
+    if (nearBottom && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages, busy, nearBottom]);
+
+  const jumpToBottom = () => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      setNearBottom(true);
+    }
+  };
+
+  const checkpointIdsWithFiles = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of checkpoints) {
+      if (c.fileCount > 0) set.add(c.id);
+    }
+    return set;
+  }, [checkpoints]);
+
+  const grouped = useMemo(() => groupMessages(messages), [messages]);
 
   const allSlashCommands = useMemo(() => {
     const map = new Map<string, SlashCommand>();
@@ -106,7 +179,9 @@ export const AgentPanel: React.FC<Props> = ({
   const filteredSlash = useMemo(() => {
     if (acMode !== "slash") return [];
     const q = acQuery.toLowerCase();
-    return allSlashCommands.filter((c) => !q || c.name.toLowerCase().includes(q) || (c.description || "").toLowerCase().includes(q)).slice(0, 30);
+    return allSlashCommands
+      .filter((c) => !q || c.name.toLowerCase().includes(q) || (c.description || "").toLowerCase().includes(q))
+      .slice(0, 30);
   }, [acMode, acQuery, allSlashCommands]);
 
   useEffect(() => {
@@ -141,19 +216,57 @@ export const AgentPanel: React.FC<Props> = ({
   };
 
   const applyAc = (itemValue: string) => {
-    if (acMode === "slash") {
-      setInput(`/${itemValue} `);
-    } else if (acMode === "mention") {
-      setInput((prev) => prev.replace(/@([^\s@]*)$/, `@${itemValue} `));
-    }
+    if (acMode === "slash") setInput(`/${itemValue} `);
+    else if (acMode === "mention") setInput((prev) => prev.replace(/@([^\s@]*)$/, `@${itemValue} `));
     setAcMode(null);
+  };
+
+  const handlePickImages = (files: FileList | null) => {
+    if (!files) return;
+    Array.from(files).forEach((file) => {
+      if (!file.type.startsWith("image/")) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || "");
+        const comma = dataUrl.indexOf(",");
+        const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+        setImages((prev) => [
+          ...prev,
+          { id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, name: file.name, mimeType: file.type, dataUrl, base64 },
+        ]);
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleVoice = () => {
+    if (window.AndroidBridge?.isAndroidApp()) {
+      window.AndroidBridge.startVoiceInput();
+      return;
+    }
+    const w = window as unknown as { SpeechRecognition?: new () => { lang: string; onresult: (e: { results: { transcript: string }[][] }) => void; start: () => void }; webkitSpeechRecognition?: new () => { lang: string; onresult: (e: { results: { transcript: string }[][] }) => void; start: () => void } };
+    const SR = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SR) {
+      window.alert("Voice dictation is unavailable in this browser.");
+      return;
+    }
+    const rec = new SR();
+    rec.lang = "en-US";
+    rec.onresult = (e) => {
+      const spoken = e.results?.[0]?.[0]?.transcript || "";
+      if (spoken) setInput((prev) => (prev ? `${prev} ${spoken}` : spoken));
+    };
+    rec.start();
   };
 
   const submit = async () => {
     const trimmed = input.trim();
-    if (!trimmed) return;
+    if (!trimmed && images.length === 0) return;
+    const attachedImages = images;
     setAcMode(null);
     setInput("");
+    setImages([]);
+    setNearBottom(true);
 
     if (trimmed.startsWith("!")) {
       const cmd = trimmed.slice(1).trim();
@@ -172,10 +285,11 @@ export const AgentPanel: React.FC<Props> = ({
       if (onLocalSlash(cmdName)) return;
     }
 
-    onSendPrompt(trimmed);
+    onSendPrompt(trimmed || "See attached image(s).", attachedImages);
   };
 
   const usagePct = usage.size > 0 ? Math.min(100, Math.round((usage.used / usage.size) * 100)) : 0;
+  const activePerm = permissions[0] || null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
@@ -183,16 +297,12 @@ export const AgentPanel: React.FC<Props> = ({
         <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
           <Sparkles size={13} color="#a78bfa" /> Agent
           {sessionId && (
-            <span style={{ fontSize: 10, color: "var(--text-muted)", fontWeight: 400 }}>
-              {usagePct}% ctx
-            </span>
+            <span style={{ fontSize: 10, color: "var(--text-muted)", fontWeight: 400 }}>{usagePct}% ctx</span>
           )}
         </span>
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={onNewConversation} title="New Conversation (Ctrl+N)">
-            <Plus size={14} />
-          </button>
-        </div>
+        <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={onNewConversation} title="New Conversation (Ctrl+N)">
+          <Plus size={14} />
+        </button>
       </div>
 
       <div className="agent-toolbar">
@@ -230,123 +340,216 @@ export const AgentPanel: React.FC<Props> = ({
         </select>
       </div>
 
-      <div className="agent-messages" ref={scrollRef}>
-        {messages.length === 0 && (
-          <div className="empty-state" style={{ padding: "24px 12px" }}>
-            <Sparkles size={26} color="#6366f1" />
-            <div style={{ fontSize: 13, color: "var(--text-dim)", fontWeight: 500 }}>Antigravity Agent Ready</div>
-            <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-              Type <span className="kbd">/</span> for commands, <span className="kbd">@</span> to mention files, or{" "}
-              <span className="kbd">!</span> to run shell commands.
+      <div className="agent-scroll-wrap">
+        <div className="agent-messages" ref={scrollRef} onScroll={handleScroll}>
+          {messages.length === 0 && (
+            <div className="empty-state" style={{ padding: "24px 12px" }}>
+              <Sparkles size={26} color="#6366f1" />
+              <div style={{ fontSize: 13, color: "var(--text-dim)", fontWeight: 500 }}>Antigravity Agent Ready</div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                Type <span className="kbd">/</span> commands, <span className="kbd">@</span> files, or{" "}
+                <span className="kbd">!</span> shell. Attach images or tap mic.
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {messages.map((m) => {
-          if (m.kind === "user") {
-            return (
-              <div key={m.id} className="msg-user">
-                {m.text}
-              </div>
-            );
-          }
-          if (m.kind === "thought") {
-            return (
-              <div key={m.id} className="agent-card">
-                <div className="agent-card-head" onClick={() => onToggleCollapse(m.id)}>
-                  <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                    {m.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                    Thinking
-                  </span>
-                </div>
-                {!m.collapsed && <div className="agent-card-body">{m.text}</div>}
-              </div>
-            );
-          }
-          if (m.kind === "tool") {
-            return (
-              <div key={m.id} className="agent-card">
-                <div className="agent-card-head" onClick={() => onToggleCollapse(m.id)}>
-                  <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
-                    {m.status === "completed" ? <CheckCircle2 size={13} color="var(--green)" /> : <Wrench size={13} color="var(--accent)" />}
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {m.title || "Tool Call"}
+          {grouped.map((node, nodeIdx) => {
+            if (node.kind === "steps") {
+              const isLast = nodeIdx === grouped.length - 1;
+              const isOpen = openTrays[node.id] ?? false;
+              const lastStep = node.items[node.items.length - 1];
+              const runningNow = busy && isLast;
+              const doneCount = node.items.filter((i) => i.kind === "tool" && i.status === "completed").length;
+              const label = runningNow
+                ? `${lastStep.title || (lastStep.kind === "thought" ? "Thinking" : "Working")} · ${node.items.length} steps`
+                : `Steps (${node.items.length}${doneCount ? ` · ${doneCount} tools` : ""})`;
+
+              return (
+                <div key={node.id} className="steps-tray">
+                  <div
+                    className="steps-tray-head"
+                    onClick={() => setOpenTrays((p) => ({ ...p, [node.id]: !isOpen }))}
+                  >
+                    <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                      {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      {runningNow ? (
+                        <Sparkles size={12} color="#a78bfa" />
+                      ) : (
+                        <CheckCircle2 size={12} color="var(--green)" />
+                      )}
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
                     </span>
-                  </span>
-                  <span style={{ fontSize: 10, color: "var(--text-muted)" }}>{m.status || "running"}</span>
-                </div>
-                {!m.collapsed && (
-                  <div className="agent-card-body">
-                    {m.rawInput !== undefined && <div>{JSON.stringify(m.rawInput, null, 2)}</div>}
-                    {m.rawOutput !== undefined && (
-                      <div style={{ marginTop: 6, color: "#a7f3d0" }}>
-                        {typeof m.rawOutput === "string" ? m.rawOutput : JSON.stringify(m.rawOutput, null, 2)}
-                      </div>
-                    )}
-                    {m.text && <div style={{ marginTop: 4 }}>{m.text}</div>}
+                    <span style={{ fontSize: 10, color: "var(--text-muted)" }}>{isOpen ? "Hide" : "Show"}</span>
                   </div>
-                )}
-              </div>
-            );
-          }
-          if (m.kind === "shell") {
-            return (
-              <div key={m.id} className="agent-card">
-                <div className="agent-card-head">
-                  <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                    <Terminal size={13} color="var(--green)" /> {m.title}
-                  </span>
+                  {isOpen && (
+                    <div className="steps-tray-list">
+                      {node.items.map((step) => {
+                        if (step.kind === "plan") {
+                          return (
+                            <div
+                              key={step.id}
+                              style={{ fontSize: 11, color: "var(--text-dim)", background: "var(--bg-surface)", padding: "5px 7px", borderRadius: 5, whiteSpace: "pre-wrap" }}
+                            >
+                              {step.text}
+                            </div>
+                          );
+                        }
+                        if (step.kind === "thought") {
+                          return (
+                            <div key={step.id} className="agent-card">
+                              <div className="agent-card-head" onClick={() => onToggleCollapse(step.id)}>
+                                <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                                  {step.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                                  Thinking
+                                </span>
+                              </div>
+                              {!step.collapsed && <div className="agent-card-body">{step.text}</div>}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div key={step.id} className="agent-card">
+                            <div className="agent-card-head" onClick={() => onToggleCollapse(step.id)}>
+                              <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+                                {step.status === "completed" ? (
+                                  <CheckCircle2 size={12} color="var(--green)" />
+                                ) : (
+                                  <Wrench size={12} color="var(--accent)" />
+                                )}
+                                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  {step.title || "Tool Call"}
+                                </span>
+                              </span>
+                              <span style={{ fontSize: 10, color: "var(--text-muted)" }}>{step.status || "running"}</span>
+                            </div>
+                            {!step.collapsed && (
+                              <div className="agent-card-body">
+                                {step.rawInput !== undefined && <div>{JSON.stringify(step.rawInput, null, 2)}</div>}
+                                {step.rawOutput !== undefined && (
+                                  <div style={{ marginTop: 6, color: "#a7f3d0" }}>
+                                    {typeof step.rawOutput === "string"
+                                      ? step.rawOutput
+                                      : JSON.stringify(step.rawOutput, null, 2)}
+                                  </div>
+                                )}
+                                {step.text && <div style={{ marginTop: 4 }}>{step.text}</div>}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                <div className="agent-card-body">{m.text}</div>
-              </div>
-            );
-          }
-          if (m.kind === "system" || m.kind === "plan") {
-            return (
-              <div key={m.id} style={{ fontSize: 11.5, color: "var(--text-muted)", background: "var(--bg-surface)", padding: "6px 8px", borderRadius: 6, whiteSpace: "pre-wrap" }}>
-                {m.text}
-              </div>
-            );
-          }
-          const html = marked.parse(m.text || "", { async: false }) as string;
-          return <div key={m.id} className="msg-agent" dangerouslySetInnerHTML={{ __html: html }} />;
-        })}
+              );
+            }
 
-        {permissions.map((perm) => (
-          <div key={perm.requestId} className="perm-card">
-            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: "#fde68a" }}>
-              <ShieldAlert size={14} /> Permission Required
-            </div>
-            <div style={{ fontSize: 11.5, color: "var(--text)" }}>
-              {perm.toolCall?.title || "Agent requested tool execution."}
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {(perm.options.length > 0
-                ? perm.options
-                : [
-                    { optionId: "allow_once", name: "Allow Once" },
-                    { optionId: "reject_once", name: "Reject" },
-                  ]
-              ).map((opt) => (
-                <button
-                  key={opt.optionId}
-                  className={`btn ${opt.optionId.includes("reject") || opt.optionId.includes("deny") ? "btn-danger" : "btn-primary"}`}
-                  style={{ fontSize: 11.5, padding: "4px 9px" }}
-                  onClick={() => onReplyPermission(perm.requestId, opt.optionId)}
+            const m = node.item;
+            if (m.kind === "user") {
+              const hasCp = Boolean(m.checkpointId && checkpointIdsWithFiles.has(m.checkpointId));
+              return (
+                <div key={m.id} style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
+                  <div className="msg-user">{m.text}</div>
+                  {hasCp && m.checkpointId && (
+                    <button
+                      className="checkpoint-btn"
+                      onClick={() => onRestoreCheckpoint(m.checkpointId!)}
+                      title="Revert all file edits from this turn onward"
+                    >
+                      <RotateCcw size={10} /> Restore checkpoint
+                    </button>
+                  )}
+                </div>
+              );
+            }
+            if (m.kind === "shell") {
+              return (
+                <div key={m.id} className="agent-card">
+                  <div className="agent-card-head">
+                    <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                      <Terminal size={13} color="var(--green)" /> {m.title}
+                    </span>
+                  </div>
+                  <div className="agent-card-body">{m.text}</div>
+                </div>
+              );
+            }
+            if (m.kind === "system") {
+              return (
+                <div
+                  key={m.id}
+                  style={{ fontSize: 11.5, color: "var(--text-muted)", background: "var(--bg-surface)", padding: "6px 8px", borderRadius: 6, whiteSpace: "pre-wrap" }}
                 >
-                  {opt.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        ))}
+                  {m.text}
+                </div>
+              );
+            }
+            const html = marked.parse(m.text || "", { async: false }) as string;
+            return <div key={m.id} className="msg-agent" dangerouslySetInnerHTML={{ __html: html }} />;
+          })}
 
-        {busy && (
-          <div style={{ fontSize: 11.5, color: "#a78bfa", display: "flex", alignItems: "center", gap: 6 }}>
-            <Sparkles size={12} /> Thinking...
-          </div>
+          {busy && (
+            <div style={{ fontSize: 11.5, color: "#a78bfa", display: "flex", alignItems: "center", gap: 6 }}>
+              <Sparkles size={12} /> Thinking...
+            </div>
+          )}
+        </div>
+
+        {!nearBottom && (
+          <button className="scroll-bottom-fab" onClick={jumpToBottom}>
+            <ArrowDown size={12} /> Latest
+          </button>
         )}
       </div>
+
+      {/* Pinned Permission Dock (fixed outside scroll list) */}
+      {activePerm && (
+        <div className="perm-dock">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+            <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, fontWeight: 600, color: "#fde68a" }}>
+              <ShieldAlert size={14} /> Permission Required
+              {permissions.length > 1 && (
+                <span className="kbd" style={{ color: "#fde68a", borderColor: "rgba(251,191,36,0.45)" }}>
+                  1 of {permissions.length}
+                </span>
+              )}
+            </span>
+            {permissions.length > 1 && (
+              <button className="btn btn-success" style={{ padding: "2px 7px", fontSize: 10.5 }} onClick={onReplyAllPermissions}>
+                Allow All ({permissions.length})
+              </button>
+            )}
+          </div>
+          <div style={{ fontSize: 11.5, color: "var(--text)" }}>
+            {activePerm.toolCall?.title || "Agent requested tool execution."}
+          </div>
+          {activePerm.toolCall?.rawInput !== undefined && (
+            <div className="perm-dock-args">
+              {typeof activePerm.toolCall.rawInput === "string"
+                ? activePerm.toolCall.rawInput
+                : JSON.stringify(activePerm.toolCall.rawInput, null, 2)}
+            </div>
+          )}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+            {(activePerm.options.length > 0
+              ? activePerm.options
+              : [
+                  { optionId: "allow_once", name: "Allow Once" },
+                  { optionId: "reject_once", name: "Reject" },
+                ]
+            ).map((opt) => (
+              <button
+                key={opt.optionId}
+                className={`btn ${opt.optionId.includes("reject") || opt.optionId.includes("deny") ? "btn-danger" : "btn-primary"}`}
+                style={{ fontSize: 11, padding: "4px 9px" }}
+                onClick={() => onReplyPermission(activePerm.requestId, opt.optionId)}
+              >
+                {opt.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="composer-wrap">
         {acMode === "slash" && filteredSlash.length > 0 && (
@@ -385,7 +588,7 @@ export const AgentPanel: React.FC<Props> = ({
           </div>
         )}
 
-        {contextChips.length > 0 && (
+        {(contextChips.length > 0 || images.length > 0) && (
           <div className="chip-row">
             {contextChips.map((chip) => (
               <span key={chip.id} className="chip">
@@ -395,8 +598,31 @@ export const AgentPanel: React.FC<Props> = ({
                 </button>
               </span>
             ))}
+            {images.map((img) => (
+              <span key={img.id} className="img-chip">
+                <img src={img.dataUrl} alt={img.name} />
+                <span style={{ maxWidth: 80, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {img.name}
+                </span>
+                <button onClick={() => setImages((p) => p.filter((x) => x.id !== img.id))} style={{ display: "flex" }}>
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
           </div>
         )}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          onChange={(e) => {
+            handlePickImages(e.target.files);
+            e.target.value = "";
+          }}
+        />
 
         <textarea
           className="textarea"
@@ -445,13 +671,24 @@ export const AgentPanel: React.FC<Props> = ({
             <button className="btn" style={{ padding: "2px 6px", fontSize: 11 }} onClick={() => handleInputChange("!")}>
               !
             </button>
+            <button className="btn" style={{ padding: "2px 6px" }} title="Attach image" onClick={() => fileInputRef.current?.click()}>
+              <ImageIcon size={12} />
+            </button>
+            <button className="btn" style={{ padding: "2px 6px" }} title="Voice dictation" onClick={handleVoice}>
+              <Mic size={12} />
+            </button>
           </div>
           {busy ? (
             <button className="btn btn-danger" style={{ padding: "4px 10px" }} onClick={onCancel}>
               <Square size={12} /> Stop
             </button>
           ) : (
-            <button className="btn btn-primary" style={{ padding: "4px 10px" }} disabled={!connected || !input.trim()} onClick={submit}>
+            <button
+              className="btn btn-primary"
+              style={{ padding: "4px 10px" }}
+              disabled={!connected || (!input.trim() && images.length === 0)}
+              onClick={submit}
+            >
               <Send size={12} /> Send
             </button>
           )}
