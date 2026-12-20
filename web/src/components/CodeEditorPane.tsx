@@ -1,0 +1,349 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { basicSetup } from "codemirror";
+import { EditorState } from "@codemirror/state";
+import { EditorView, keymap } from "@codemirror/view";
+import { indentWithTab } from "@codemirror/commands";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { tags } from "@lezer/highlight";
+import { javascript } from "@codemirror/lang-javascript";
+import { python } from "@codemirror/lang-python";
+import { java } from "@codemirror/lang-java";
+import { rust } from "@codemirror/lang-rust";
+import { go } from "@codemirror/lang-go";
+import { html } from "@codemirror/lang-html";
+import { css } from "@codemirror/lang-css";
+import { json } from "@codemirror/lang-json";
+import { markdown } from "@codemirror/lang-markdown";
+import { xml } from "@codemirror/lang-xml";
+import { yaml } from "@codemirror/lang-yaml";
+import { diffLines } from "diff";
+import { Check, FileCode2, Save, Sparkles, X } from "lucide-react";
+import { bridgeApi } from "../lib/bridge";
+import type { EditorTab } from "../types";
+
+const agyDarkTheme = EditorView.theme(
+  {
+    "&": {
+      backgroundColor: "#141418",
+      color: "#e4e4e7",
+      height: "100%",
+    },
+    ".cm-content": {
+      caretColor: "#4f8cff",
+      padding: "8px 0",
+    },
+    ".cm-cursor, .cm-dropCursor": {
+      borderLeftColor: "#4f8cff",
+      borderLeftWidth: "2px",
+    },
+    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+      backgroundColor: "rgba(79, 140, 255, 0.28)",
+    },
+    ".cm-activeLine": {
+      backgroundColor: "rgba(255, 255, 255, 0.03)",
+    },
+    ".cm-gutters": {
+      backgroundColor: "#141418",
+      color: "#52525b",
+      borderRight: "1px solid #22222a",
+    },
+    ".cm-activeLineGutter": {
+      backgroundColor: "rgba(255, 255, 255, 0.04)",
+      color: "#a1a1aa",
+    },
+    ".cm-tooltip": {
+      backgroundColor: "#1f1f26",
+      border: "1px solid #343440",
+      color: "#e4e4e7",
+    },
+  },
+  { dark: true }
+);
+
+const agyHighlight = HighlightStyle.define([
+  { tag: tags.keyword, color: "#c084fc" },
+  { tag: [tags.name, tags.deleted, tags.character, tags.macroName], color: "#e4e4e7" },
+  { tag: [tags.function(tags.variableName), tags.labelName], color: "#60a5fa" },
+  { tag: [tags.color, tags.constant(tags.name), tags.standard(tags.name)], color: "#fbbf24" },
+  { tag: [tags.definition(tags.name), tags.separator], color: "#93c5fd" },
+  { tag: [tags.typeName, tags.className, tags.number, tags.changed, tags.annotation], color: "#34d399" },
+  { tag: [tags.string, tags.inserted], color: "#86efac" },
+  { tag: [tags.comment, tags.meta], color: "#6b7280", fontStyle: "italic" },
+  { tag: tags.operator, color: "#38bdf8" },
+]);
+
+function langForFile(filePath: string) {
+  const ext = filePath.split(".").pop()?.toLowerCase() || "";
+  if (["ts", "tsx", "mts", "cts"].includes(ext)) return javascript({ typescript: true, jsx: ext.includes("x") });
+  if (["js", "jsx", "mjs", "cjs"].includes(ext)) return javascript({ jsx: ext.includes("x") });
+  if (["py"].includes(ext)) return python();
+  if (["java", "kt", "kts"].includes(ext)) return java();
+  if (["rs"].includes(ext)) return rust();
+  if (["go"].includes(ext)) return go();
+  if (["html", "htm"].includes(ext)) return html();
+  if (["css", "scss"].includes(ext)) return css();
+  if (["json"].includes(ext)) return json();
+  if (["md", "markdown"].includes(ext)) return markdown();
+  if (["xml", "svg"].includes(ext)) return xml();
+  if (["yml", "yaml"].includes(ext)) return yaml();
+  return [];
+}
+
+interface Props {
+  tabs: EditorTab[];
+  activeTabId: string | null;
+  workspace: string;
+  fontSize: number;
+  wordWrap: boolean;
+  inlineAiOpen: boolean;
+  currentModel?: string;
+  onSelectTab: (id: string) => void;
+  onCloseTab: (id: string) => void;
+  onChangeContent: (id: string, content: string) => void;
+  onSaveTab: (id: string) => void;
+  onAcceptDiff: (tab: EditorTab) => void;
+  onRejectDiff: (tab: EditorTab) => void;
+  onCloseInlineAi: () => void;
+  onApplyInlineAi: (tabId: string, original: string, modified: string, isSelection: boolean, from: number, to: number) => void;
+  onRegisterGetSelection: (fn: () => { filePath: string; text: string; from: number; to: number } | null) => void;
+}
+
+export const CodeEditorPane: React.FC<Props> = ({
+  tabs,
+  activeTabId,
+  workspace,
+  fontSize,
+  wordWrap,
+  inlineAiOpen,
+  currentModel,
+  onSelectTab,
+  onCloseTab,
+  onChangeContent,
+  onSaveTab,
+  onAcceptDiff,
+  onRejectDiff,
+  onCloseInlineAi,
+  onApplyInlineAi,
+  onRegisterGetSelection,
+}) => {
+  const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) || null, [tabs, activeTabId]);
+  const cmHostRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const [aiInstruction, setAiInstruction] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState("");
+
+  useEffect(() => {
+    onRegisterGetSelection(() => {
+      const view = viewRef.current;
+      if (!view || !activeTab) return null;
+      const sel = view.state.selection.main;
+      return {
+        filePath: activeTab.path,
+        text: view.state.sliceDoc(sel.from, sel.to),
+        from: sel.from,
+        to: sel.to,
+      };
+    });
+  }, [activeTab, onRegisterGetSelection]);
+
+  useEffect(() => {
+    if (!cmHostRef.current || !activeTab || activeTab.isDiff) {
+      viewRef.current?.destroy();
+      viewRef.current = null;
+      return;
+    }
+
+    const extensions = [
+      basicSetup,
+      keymap.of([indentWithTab]),
+      agyDarkTheme,
+      syntaxHighlighting(agyHighlight),
+      EditorView.theme({ "&": { fontSize: `${fontSize}px` } }),
+      langForFile(activeTab.path),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) {
+          onChangeContent(activeTab.id, update.state.doc.toString());
+        }
+      }),
+    ];
+    if (wordWrap) extensions.push(EditorView.lineWrapping);
+
+    const state = EditorState.create({
+      doc: activeTab.content,
+      extensions,
+    });
+
+    viewRef.current?.destroy();
+    const view = new EditorView({ state, parent: cmHostRef.current });
+    viewRef.current = view;
+
+    return () => {
+      view.destroy();
+      viewRef.current = null;
+    };
+  }, [activeTab?.id, activeTab?.isDiff, fontSize, wordWrap]);
+
+  const diffRows = useMemo(() => {
+    if (!activeTab?.isDiff) return [];
+    const changes = diffLines(activeTab.diffOriginal || "", activeTab.diffModified || "");
+    const lines: { type: "ctx" | "add" | "rem"; text: string }[] = [];
+    for (const part of changes) {
+      const rawLines = part.value.replace(/\n$/, "").split("\n");
+      for (const l of rawLines) {
+        lines.push({ type: part.added ? "add" : part.removed ? "rem" : "ctx", text: l });
+      }
+    }
+    return lines;
+  }, [activeTab?.isDiff, activeTab?.diffOriginal, activeTab?.diffModified]);
+
+  const handleRunInlineAi = async () => {
+    if (!activeTab || !aiInstruction.trim() || !viewRef.current) return;
+    const view = viewRef.current;
+    const sel = view.state.selection.main;
+    const selectedText = view.state.sliceDoc(sel.from, sel.to);
+    const fullDoc = view.state.doc.toString();
+    setAiBusy(true);
+    setAiError("");
+    try {
+      const res = await bridgeApi.agyInlineEdit({
+        cwd: workspace,
+        filePath: activeTab.path,
+        code: fullDoc,
+        selection: selectedText,
+        instruction: aiInstruction,
+        model: currentModel,
+      });
+      const updatedDoc = res.isSelection
+        ? fullDoc.slice(0, sel.from) + res.replacement + fullDoc.slice(sel.to)
+        : res.replacement;
+      onApplyInlineAi(activeTab.id, fullDoc, updatedDoc, res.isSelection, sel.from, sel.to);
+      setAiInstruction("");
+      onCloseInlineAi();
+    } catch (err) {
+      setAiError((err as Error).message);
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  if (tabs.length === 0) {
+    return (
+      <div className="editor-area">
+        <div className="empty-state">
+          <FileCode2 size={36} strokeWidth={1.3} color="#3f3f4e" />
+          <div style={{ fontSize: 15, color: "var(--text-dim)", fontWeight: 500 }}>Antigravity IDE</div>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", maxWidth: 320 }}>
+            Open a file from the Explorer or press <span className="kbd">Ctrl+P</span> to jump anywhere. Press{" "}
+            <span className="kbd">Ctrl+L</span> for the Agent or <span className="kbd">Ctrl+E</span> for Agent Manager.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="editor-area">
+      <div className="tab-bar">
+        {tabs.map((tab) => (
+          <div
+            key={tab.id}
+            className={`editor-tab ${tab.id === activeTabId ? "active" : ""}`}
+            onClick={() => onSelectTab(tab.id)}
+          >
+            {tab.isDiff ? <Sparkles size={12} color="#a78bfa" /> : <FileCode2 size={12} color="var(--text-muted)" />}
+            <span>{tab.name}</span>
+            {tab.dirty && <span className="tab-dirty" />}
+            <span
+              className="tab-close"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCloseTab(tab.id);
+              }}
+            >
+              <X size={12} />
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {activeTab && (
+        <div className="breadcrumbs">
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activeTab.path}</span>
+          {!activeTab.isDiff && (
+            <button
+              className="btn"
+              style={{ padding: "1px 7px", fontSize: 11 }}
+              onClick={() => onSaveTab(activeTab.id)}
+              disabled={!activeTab.dirty}
+            >
+              <Save size={11} /> Save
+            </button>
+          )}
+        </div>
+      )}
+
+      {inlineAiOpen && activeTab && !activeTab.isDiff && (
+        <div className="inline-ai-overlay">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12 }}>
+            <span style={{ display: "flex", alignItems: "center", gap: 6, color: "#c4b5fd", fontWeight: 500 }}>
+              <Sparkles size={13} /> Inline AI Command (Ctrl+I)
+            </span>
+            <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={onCloseInlineAi}>
+              <X size={13} />
+            </button>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <input
+              className="input"
+              autoFocus
+              placeholder="Describe the edit (e.g. add error handling, refactor to async)..."
+              value={aiInstruction}
+              onChange={(e) => setAiInstruction(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) handleRunInlineAi();
+                if (e.key === "Escape") onCloseInlineAi();
+              }}
+            />
+            <button className="btn btn-primary" disabled={aiBusy || !aiInstruction.trim()} onClick={handleRunInlineAi}>
+              {aiBusy ? "..." : "Edit"}
+            </button>
+          </div>
+          {aiError && <div style={{ fontSize: 11, color: "var(--red)" }}>{aiError}</div>}
+        </div>
+      )}
+
+      {activeTab?.isDiff ? (
+        <>
+          <div className="diff-banner">
+            <span>
+              Diff Review ({activeTab.diffSource === "agent" ? "Agent Edit" : activeTab.diffSource === "inline" ? "Inline AI" : "Git"}) — {activeTab.name}
+            </span>
+            <div style={{ display: "flex", gap: 6 }}>
+              {activeTab.diffSource !== "git" && (
+                <>
+                  <button className="btn btn-success" style={{ padding: "3px 8px", fontSize: 11.5 }} onClick={() => onAcceptDiff(activeTab)}>
+                    <Check size={12} /> Accept
+                  </button>
+                  <button className="btn btn-danger" style={{ padding: "3px 8px", fontSize: 11.5 }} onClick={() => onRejectDiff(activeTab)}>
+                    <X size={12} /> Reject
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="diff-scroll">
+            {diffRows.map((row, idx) => (
+              <div key={idx} className={`diff-line ${row.type === "add" ? "add" : row.type === "rem" ? "rem" : ""}`}>
+                <span className="diff-line-prefix">{row.type === "add" ? "+" : row.type === "rem" ? "-" : " "}</span>
+                <span>{row.text}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="cm-host" ref={cmHostRef} />
+      )}
+    </div>
+  );
+};

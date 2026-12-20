@@ -1,0 +1,343 @@
+import type {
+  AgyModel,
+  AgyMode,
+  BridgeConnState,
+  ChangedFile,
+  FsEntry,
+  GitStatus,
+  PermissionRequest,
+  SlashCommand,
+} from "../types";
+
+export interface AndroidBridgeInterface {
+  isAndroidApp(): boolean;
+  getBridgePort(): number;
+  getBridgeToken(): string;
+  setBridgeConfig(port: number, token: string): void;
+  startTermuxBridge(port: number, token: string): string;
+  wakeTermuxAndStart(port: number, token: string): string;
+  installTermuxBridge(port: number, token: string): string;
+  openTermux(): void;
+  hasTermuxPermission(): boolean;
+  requestTermuxPermission(): void;
+}
+
+declare global {
+  interface Window {
+    AndroidBridge?: AndroidBridgeInterface;
+    __agyDispatchShortcut?: (combo: string) => void;
+    __agyOnTermuxResult?: (payload: string) => void;
+    __agyHandleBack?: () => boolean;
+  }
+}
+
+const STORAGE_PORT = "agy_ide_bridge_port";
+const STORAGE_TOKEN = "agy_ide_bridge_token";
+const STORAGE_WS = "agy_ide_workspace";
+
+export function getBridgeConfig(): { port: number; token: string } {
+  const android = window.AndroidBridge;
+  if (android?.isAndroidApp()) {
+    return {
+      port: android.getBridgePort() || 4490,
+      token: android.getBridgeToken() || "",
+    };
+  }
+  const urlPort = new URLSearchParams(window.location.search).get("port");
+  const urlToken = new URLSearchParams(window.location.search).get("token");
+  const savedPort = Number(urlPort || localStorage.getItem(STORAGE_PORT) || 4490);
+  const savedToken = urlToken ?? localStorage.getItem(STORAGE_TOKEN) ?? "";
+  return { port: Number.isFinite(savedPort) && savedPort > 0 ? savedPort : 4490, token: savedToken };
+}
+
+export function saveBridgeConfig(port: number, token: string) {
+  localStorage.setItem(STORAGE_PORT, String(port));
+  localStorage.setItem(STORAGE_TOKEN, token);
+  window.AndroidBridge?.setBridgeConfig(port, token);
+}
+
+export function getSavedWorkspace(): string {
+  return localStorage.getItem(STORAGE_WS) || "/storage/emulated/0/Code/projects";
+}
+
+export function saveWorkspace(path: string) {
+  localStorage.setItem(STORAGE_WS, path);
+}
+
+function baseUrl() {
+  const { port } = getBridgeConfig();
+  return `http://127.0.0.1:${port}`;
+}
+
+export function wsBaseUrl() {
+  const { port, token } = getBridgeConfig();
+  const q = token ? `?token=${encodeURIComponent(token)}` : "";
+  return { url: `ws://127.0.0.1:${port}`, token, query: q };
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const { token } = getBridgeConfig();
+  const headers = new Headers(init.headers || {});
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(`${baseUrl()}${path}`, { ...init, headers });
+  const text = await res.text();
+  let data: unknown = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { raw: text };
+  }
+  if (!res.ok) {
+    const errMsg = (data as { error?: string })?.error || `HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+  return data as T;
+}
+
+export const bridgeApi = {
+  health: () =>
+    fetch(`${baseUrl()}/api/health`).then(async (r) => {
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json() as Promise<{ ok: boolean; version: string; port: number; defaultWorkspace: string; pid: number }>;
+    }),
+
+  tree: (dir: string, depth = 1) =>
+    apiFetch<{ root: string; items: FsEntry[] }>(`/api/fs/tree?path=${encodeURIComponent(dir)}&depth=${depth}`),
+
+  readFile: (filePath: string) =>
+    apiFetch<{ path: string; content: string; size: number; mtime: number }>(
+      `/api/fs/file?path=${encodeURIComponent(filePath)}`
+    ),
+
+  writeFile: (filePath: string, content: string) =>
+    apiFetch<{ ok: boolean; path: string }>("/api/fs/file", {
+      method: "PUT",
+      body: JSON.stringify({ path: filePath, content }),
+    }),
+
+  mkdir: (dirPath: string) =>
+    apiFetch<{ ok: boolean; path: string }>("/api/fs/mkdir", {
+      method: "POST",
+      body: JSON.stringify({ path: dirPath }),
+    }),
+
+  rename: (oldPath: string, newPath: string) =>
+    apiFetch<{ ok: boolean; path: string }>("/api/fs/rename", {
+      method: "POST",
+      body: JSON.stringify({ oldPath, newPath }),
+    }),
+
+  deleteEntry: (target: string) =>
+    apiFetch<{ ok: boolean }>(`/api/fs/entry?path=${encodeURIComponent(target)}`, {
+      method: "DELETE",
+    }),
+
+  searchFiles: (root: string, q = "") =>
+    apiFetch<{ files: { name: string; path: string; relPath: string }[] }>(
+      `/api/fs/search-files?root=${encodeURIComponent(root)}&q=${encodeURIComponent(q)}`
+    ),
+
+  shellExec: (cwd: string, command: string) =>
+    apiFetch<{ exitCode: number; stdout: string; stderr: string }>("/api/shell/exec", {
+      method: "POST",
+      body: JSON.stringify({ cwd, command }),
+    }),
+
+  gitStatus: (cwd: string) => apiFetch<GitStatus>(`/api/git/status?cwd=${encodeURIComponent(cwd)}`),
+  gitBranches: (cwd: string) =>
+    apiFetch<{ current: string | null; branches: string[] }>(`/api/git/branches?cwd=${encodeURIComponent(cwd)}`),
+  gitDiff: (cwd: string, filePath: string, staged = false) =>
+    apiFetch<{ path: string; absPath: string; patch: string; original: string; modified: string }>(
+      `/api/git/diff?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(filePath)}&staged=${staged}`
+    ),
+  gitStage: (cwd: string, paths: string[]) =>
+    apiFetch<GitStatus>("/api/git/stage", { method: "POST", body: JSON.stringify({ cwd, paths }) }),
+  gitUnstage: (cwd: string, paths: string[]) =>
+    apiFetch<GitStatus>("/api/git/unstage", { method: "POST", body: JSON.stringify({ cwd, paths }) }),
+  gitDiscard: (cwd: string, filePath: string) =>
+    apiFetch<GitStatus>("/api/git/discard", { method: "POST", body: JSON.stringify({ cwd, path: filePath }) }),
+  gitCommit: (cwd: string, message: string) =>
+    apiFetch<{ output: string; status: GitStatus }>("/api/git/commit", {
+      method: "POST",
+      body: JSON.stringify({ cwd, message }),
+    }),
+  gitCheckout: (cwd: string, branch: string, create = false) =>
+    apiFetch<{ output: string; status: GitStatus }>("/api/git/checkout", {
+      method: "POST",
+      body: JSON.stringify({ cwd, branch, create }),
+    }),
+  gitSync: (cwd: string, action: "pull" | "push") =>
+    apiFetch<{ output: string; status: GitStatus }>("/api/git/sync", {
+      method: "POST",
+      body: JSON.stringify({ cwd, action }),
+    }),
+
+  agyModels: (refresh = false) =>
+    apiFetch<{ models: AgyModel[] }>(`/api/agy/models${refresh ? "?refresh=1" : ""}`),
+  agyConversations: () =>
+    apiFetch<{ raw: string; items: { id: string; line: string }[] }>("/api/agy/conversations"),
+  agyMcp: () => apiFetch<{ raw: string; servers: Record<string, unknown> }>("/api/agy/mcp"),
+  agyMcpMutate: (action: string, args: string[]) =>
+    apiFetch<{ output: string }>("/api/agy/mcp", { method: "POST", body: JSON.stringify({ action, args }) }),
+  agyPlugins: () =>
+    apiFetch<{ plugins: { name: string; enabled?: boolean; description?: string; version?: string }[]; raw: string }>(
+      "/api/agy/plugins"
+    ),
+  agyPluginMutate: (action: string, target: string) =>
+    apiFetch<{ output: string }>("/api/agy/plugins", { method: "POST", body: JSON.stringify({ action, target }) }),
+  agyUsage: () =>
+    apiFetch<{
+      raw: string;
+      rows: { modelGroup: string; window: string; remaining: string; resetsAt: string }[];
+    }>("/api/agy/usage"),
+  agySettings: () => apiFetch<{ path: string; raw: string; parsed: unknown }>("/api/agy/settings"),
+  agySaveSettings: (raw: string) =>
+    apiFetch<{ path: string; raw: string; parsed: unknown }>("/api/agy/settings", {
+      method: "PUT",
+      body: JSON.stringify({ raw }),
+    }),
+  agyArtifacts: (conversationId: string) =>
+    apiFetch<{ artifacts: { name: string; path: string; size: number; mtime: number }[] }>(
+      `/api/agy/artifacts?conversationId=${encodeURIComponent(conversationId)}`
+    ),
+  agyReadArtifact: (conversationId: string, name: string) =>
+    apiFetch<{ name: string; path: string; content: string }>(
+      `/api/agy/artifacts?conversationId=${encodeURIComponent(conversationId)}&name=${encodeURIComponent(name)}`
+    ),
+  agyInlineEdit: (payload: {
+    cwd: string;
+    filePath: string;
+    code: string;
+    selection: string;
+    instruction: string;
+    model?: string;
+  }) =>
+    apiFetch<{ replacement: string; isSelection: boolean }>("/api/agy/inline-edit", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  changesAccept: (filePath?: string) =>
+    apiFetch<{ files: ChangedFile[] }>("/api/changes/accept", {
+      method: "POST",
+      body: JSON.stringify({ path: filePath }),
+    }),
+  changesRevert: (filePath?: string) =>
+    apiFetch<{ files: ChangedFile[] }>("/api/changes/revert", {
+      method: "POST",
+      body: JSON.stringify({ path: filePath }),
+    }),
+};
+
+export interface AcpEventCallbacks {
+  onStateChange: (state: BridgeConnState) => void;
+  onEvent: (event: Record<string, unknown>) => void;
+}
+
+export class AcpSocketClient {
+  private ws: WebSocket | null = null;
+  private reqCounter = 1;
+  private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private reconnectTimer: number | null = null;
+  private closedManually = false;
+  private cb: AcpEventCallbacks;
+
+  constructor(cb: AcpEventCallbacks) {
+    this.cb = cb;
+  }
+
+  connect() {
+    this.closedManually = false;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+    const { url, token } = wsBaseUrl();
+    const qs = token ? `?token=${encodeURIComponent(token)}` : "";
+    this.cb.onStateChange("connecting");
+    try {
+      const ws = new WebSocket(`${url}/ws/acp${qs}`);
+      this.ws = ws;
+      ws.onopen = () => {
+        this.cb.onStateChange("connected");
+      };
+      ws.onmessage = (ev) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        if (msg.type === "rpc_reply" && typeof msg.reqId === "string") {
+          const waiter = this.pending.get(msg.reqId);
+          if (waiter) {
+            this.pending.delete(msg.reqId);
+            if (msg.ok) waiter.resolve(msg.result);
+            else waiter.reject(new Error(String(msg.error || "RPC error")));
+          }
+          return;
+        }
+        this.cb.onEvent(msg);
+      };
+      ws.onclose = () => {
+        this.ws = null;
+        this.cb.onStateChange("disconnected");
+        for (const [, w] of this.pending) w.reject(new Error("Disconnected"));
+        this.pending.clear();
+        if (!this.closedManually) {
+          this.scheduleReconnect();
+        }
+      };
+      ws.onerror = () => {
+        ws.close();
+      };
+    } catch {
+      this.cb.onStateChange("disconnected");
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer !== null) return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.closedManually) this.connect();
+    }, 2500);
+  }
+
+  disconnect() {
+    this.closedManually = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.ws?.close();
+    this.ws = null;
+  }
+
+  request<T = unknown>(action: string, params: Record<string, unknown> = {}): Promise<T> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error("Bridge WebSocket not connected"));
+    }
+    const reqId = `r_${this.reqCounter++}`;
+    return new Promise((resolve, reject) => {
+      this.pending.set(reqId, { resolve: resolve as (v: unknown) => void, reject });
+      this.ws!.send(JSON.stringify({ reqId, action, ...params }));
+    });
+  }
+}
+
+export type SessionStatePayload = {
+  sessionId: string;
+  cwd: string;
+  models: AgyModel[];
+  currentModelId: string;
+  modes: AgyMode[];
+  currentModeId: string;
+  commands: SlashCommand[];
+  usage: { used: number; size: number };
+};
+
+export type { PermissionRequest };

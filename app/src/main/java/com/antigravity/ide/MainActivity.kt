@@ -1,0 +1,189 @@
+package com.antigravity.ide
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import android.view.KeyEvent
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.webkit.WebViewAssetLoader
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var termuxLauncher: TermuxBridgeLauncher
+    private val prefs by lazy { getSharedPreferences("agy_ide_prefs", Context.MODE_PRIVATE) }
+
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                val port = prefs.getInt("bridge_port", 4490)
+                val token = prefs.getString("bridge_token", "") ?: ""
+                val result = termuxLauncher.startBridge(port, token)
+                notifyWebTermuxResult("perm_granted:$result")
+            } else {
+                notifyWebTermuxResult("perm_denied")
+            }
+        }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        window.statusBarColor = Color.parseColor("#111114")
+        window.navigationBarColor = Color.parseColor("#111114")
+
+        termuxLauncher = TermuxBridgeLauncher(this)
+
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#111114"))
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.setSupportZoom(false)
+
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ): WebResourceResponse? {
+                    return assetLoader.shouldInterceptRequest(request.url)
+                }
+            }
+            addJavascriptInterface(JsBridge(), "AndroidBridge")
+        }
+
+        setContentView(webView)
+        webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                webView.evaluateJavascript("window.__agyHandleBack ? window.__agyHandleBack() : false") { value ->
+                    if (value != "true") {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        })
+
+        if (termuxLauncher.isTermuxInstalled() && !termuxLauncher.hasRunCommandPermission()) {
+            permissionLauncher.launch(TermuxBridgeLauncher.PERMISSION_RUN_COMMAND)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == "com.antigravity.ide.TERMUX_RESULT") {
+            val bundle = intent.getBundleExtra("result")
+            val exitCode = bundle?.getInt("exitCode", -1) ?: -1
+            val stderr = bundle?.getString("stderr")?.trim().orEmpty()
+            val summary = if (exitCode == 0) "exit=0" else "exit=$exitCode $stderr".trim()
+            notifyWebTermuxResult(summary)
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val combo = keyEventToCombo(event)
+            if (combo != null) {
+                val escaped = combo.replace("\\", "\\\\").replace("'", "\\'")
+                webView.evaluateJavascript("window.__agyDispatchShortcut && window.__agyDispatchShortcut('$escaped')", null)
+                if (combo != "Esc") return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun keyEventToCombo(event: KeyEvent): String? {
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) return "Esc"
+        if (!event.isCtrlPressed && !event.isMetaPressed) return null
+        val shift = event.isShiftPressed
+        return when (event.keyCode) {
+            KeyEvent.KEYCODE_P -> if (shift) "Ctrl+Shift+P" else "Ctrl+P"
+            KeyEvent.KEYCODE_E -> if (!shift) "Ctrl+E" else null
+            KeyEvent.KEYCODE_L -> if (!shift) "Ctrl+L" else null
+            KeyEvent.KEYCODE_I -> if (!shift) "Ctrl+I" else null
+            KeyEvent.KEYCODE_N -> if (!shift) "Ctrl+N" else null
+            KeyEvent.KEYCODE_B -> if (!shift) "Ctrl+B" else null
+            KeyEvent.KEYCODE_GRAVE -> if (!shift) "Ctrl+`" else null
+            KeyEvent.KEYCODE_S -> if (!shift) "Ctrl+S" else null
+            KeyEvent.KEYCODE_W -> if (!shift) "Ctrl+W" else null
+            KeyEvent.KEYCODE_COMMA -> if (!shift) "Ctrl+," else null
+            else -> null
+        }
+    }
+
+    private fun notifyWebTermuxResult(message: String) {
+        val safe = message.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+        runOnUiThread {
+            webView.evaluateJavascript("window.__agyOnTermuxResult && window.__agyOnTermuxResult('$safe')", null)
+        }
+    }
+
+    inner class JsBridge {
+        @JavascriptInterface
+        fun isAndroidApp(): Boolean = true
+
+        @JavascriptInterface
+        fun getBridgePort(): Int = prefs.getInt("bridge_port", 4490)
+
+        @JavascriptInterface
+        fun getBridgeToken(): String = prefs.getString("bridge_token", "") ?: ""
+
+        @JavascriptInterface
+        fun setBridgeConfig(port: Int, token: String) {
+            prefs.edit()
+                .putInt("bridge_port", port)
+                .putString("bridge_token", token)
+                .apply()
+        }
+
+        @JavascriptInterface
+        fun startTermuxBridge(port: Int, token: String): String = termuxLauncher.startBridge(port, token)
+
+        @JavascriptInterface
+        fun wakeTermuxAndStart(port: Int, token: String): String = termuxLauncher.wakeTermuxAndStart(port, token)
+
+        @JavascriptInterface
+        fun installTermuxBridge(port: Int, token: String): String = termuxLauncher.installBridge(port, token)
+
+        @JavascriptInterface
+        fun openTermux() {
+            runOnUiThread { termuxLauncher.openTermux() }
+        }
+
+        @JavascriptInterface
+        fun hasTermuxPermission(): Boolean = termuxLauncher.hasRunCommandPermission()
+
+        @JavascriptInterface
+        fun requestTermuxPermission() {
+            runOnUiThread {
+                permissionLauncher.launch(TermuxBridgeLauncher.PERMISSION_RUN_COMMAND)
+            }
+        }
+    }
+}
