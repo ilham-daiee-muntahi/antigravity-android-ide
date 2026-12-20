@@ -10,7 +10,9 @@ import {
   GitBranch,
   Image as ImageIcon,
   List,
+  Maximize2,
   Mic,
+  Minimize2,
   Plus,
   Quote,
   RotateCcw,
@@ -65,6 +67,8 @@ interface Props {
   onShellOutput: (cmd: string, output: string) => void;
   onToggleCollapse: (msgId: string) => void;
   onRestoreCheckpoint: (checkpointId: string, chatOnly: boolean) => void;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
   externalQuote?: { text: string; nonce: number } | null;
   voiceTriggerNonce?: number;
 }
@@ -131,6 +135,8 @@ export const AgentPanel: React.FC<Props> = ({
   onShellOutput,
   onToggleCollapse,
   onRestoreCheckpoint,
+  isMaximized = false,
+  onToggleMaximize,
   externalQuote,
   voiceTriggerNonce,
 }) => {
@@ -378,6 +384,16 @@ export const AgentPanel: React.FC<Props> = ({
               title="Conversation Navigator"
             >
               <List size={13} />
+            </button>
+          )}
+          {onToggleMaximize && (
+            <button
+              className={`icon-btn ${isMaximized ? "active" : ""}`}
+              style={{ width: 24, height: 24 }}
+              onClick={onToggleMaximize}
+              title={isMaximized ? "Restore Agent Panel" : "Maximize Agent Chat"}
+            >
+              {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
             </button>
           )}
           <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={onNewConversation} title="New Conversation (Ctrl+N)">

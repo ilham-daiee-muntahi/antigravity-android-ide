@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { marked } from "marked";
-import { Check, FileDiff, FileText, FolderGit2, GitFork, MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
+import { Check, FileDiff, FileText, FolderGit2, GitFork, MessageSquare, PanelLeftClose, PanelRightClose, Pin, Plus, RefreshCw, X } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
 import type { ChangedFile, ConversationSummary } from "../types";
 
@@ -20,6 +20,10 @@ interface Props {
   onAcceptChange: (path?: string) => void;
   onRevertChange: (path?: string) => void;
   onPickWorkspace: () => void;
+  railOpen: boolean;
+  auxOpen: boolean;
+  onToggleRail: () => void;
+  onToggleAux: () => void;
   children: React.ReactNode;
 }
 
@@ -39,6 +43,10 @@ export const AgentManagerView: React.FC<Props> = ({
   onAcceptChange,
   onRevertChange,
   onPickWorkspace,
+  railOpen,
+  auxOpen,
+  onToggleRail,
+  onToggleAux,
   children,
 }) => {
   const [auxTab, setAuxTab] = useState<"changes" | "artifacts">("changes");
@@ -75,15 +83,33 @@ export const AgentManagerView: React.FC<Props> = ({
     setArtifactContent({ name: res.name, content: res.content });
   };
 
+  const gridColumns = [railOpen ? "240px" : "", "minmax(0, 1fr)", auxOpen ? "310px" : ""].filter(Boolean).join(" ");
+
   return (
-    <div className="manager-view">
+    <div className="manager-view" style={{ gridTemplateColumns: gridColumns }}>
+      {(railOpen || auxOpen) && (
+        <div
+          className="drawer-backdrop"
+          onClick={() => {
+            if (railOpen) onToggleRail();
+            if (auxOpen) onToggleAux();
+          }}
+        />
+      )}
+
       {/* Left Rail */}
-      <aside className="manager-rail">
+      {railOpen && (
+      <aside className="manager-rail mobile-open">
         <div className="panel-header">
           <span>Mission Control</span>
-          <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={onNewConversation} title="New Thread">
-            <Plus size={14} />
-          </button>
+          <div style={{ display: "flex", gap: 2 }}>
+            <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={onNewConversation} title="New Thread">
+              <Plus size={14} />
+            </button>
+            <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={onToggleRail} title="Collapse Sidebar">
+              <PanelLeftClose size={13} />
+            </button>
+          </div>
         </div>
         <div style={{ padding: 8, borderBottom: "1px solid var(--border)" }}>
           <button className="btn" style={{ width: "100%", justifyContent: "flex-start" }} onClick={onPickWorkspace}>
@@ -153,18 +179,25 @@ export const AgentManagerView: React.FC<Props> = ({
           )}
         </div>
       </aside>
+      )}
 
       {/* Center Agent Canvas */}
       <main style={{ display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0 }}>{children}</main>
 
       {/* Right Auxiliary Pane */}
-      <aside className="manager-aux">
-        <div style={{ display: "flex", borderBottom: "1px solid var(--border)", padding: "5px 6px", gap: 4 }}>
-          <button className={`term-tab ${auxTab === "changes" ? "active" : ""}`} onClick={() => setAuxTab("changes")}>
-            <FileDiff size={12} /> Changes ({changedFiles.length})
-          </button>
-          <button className={`term-tab ${auxTab === "artifacts" ? "active" : ""}`} onClick={() => { setAuxTab("artifacts"); loadArtifacts(); }}>
-            <FileText size={12} /> Artifacts ({artifacts.length})
+      {auxOpen && (
+      <aside className="manager-aux mobile-open">
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid var(--border)", padding: "5px 6px", gap: 4 }}>
+          <div style={{ display: "flex", gap: 4, minWidth: 0 }}>
+            <button className={`term-tab ${auxTab === "changes" ? "active" : ""}`} onClick={() => setAuxTab("changes")}>
+              <FileDiff size={12} /> Changes ({changedFiles.length})
+            </button>
+            <button className={`term-tab ${auxTab === "artifacts" ? "active" : ""}`} onClick={() => { setAuxTab("artifacts"); loadArtifacts(); }}>
+              <FileText size={12} /> Artifacts ({artifacts.length})
+            </button>
+          </div>
+          <button className="icon-btn" style={{ width: 22, height: 22, flexShrink: 0 }} onClick={onToggleAux} title="Collapse Side Panel">
+            <PanelRightClose size={13} />
           </button>
         </div>
 
@@ -231,6 +264,7 @@ export const AgentManagerView: React.FC<Props> = ({
           )}
         </div>
       </aside>
+      )}
     </div>
   );
 };

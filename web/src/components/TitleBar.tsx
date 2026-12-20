@@ -103,19 +103,17 @@ export const TitleBar: React.FC<Props> = ({
           <span>{connState === "connected" ? "Live" : connState === "connecting" ? "..." : "Start"}</span>
         </button>
 
+        <button className={`icon-btn ${leftOpen ? "active" : ""}`} onClick={onToggleLeft} title={managerMode ? "Toggle Conversations Rail (Ctrl+B)" : "Sidebar (Ctrl+B)"}>
+          <PanelLeft size={15} />
+        </button>
         {!managerMode && (
-          <>
-            <button className={`icon-btn ${leftOpen ? "active" : ""}`} onClick={onToggleLeft} title="Sidebar (Ctrl+B)">
-              <PanelLeft size={15} />
-            </button>
-            <button className={`icon-btn ${termOpen ? "active" : ""}`} onClick={onToggleTerm} title="Terminal (Ctrl+`)">
-              <PanelBottom size={15} />
-            </button>
-            <button className={`icon-btn ${rightOpen ? "active" : ""}`} onClick={onToggleRight} title="Agent (Ctrl+L)">
-              <PanelRight size={15} />
-            </button>
-          </>
+          <button className={`icon-btn ${termOpen ? "active" : ""}`} onClick={onToggleTerm} title="Terminal (Ctrl+`)">
+            <PanelBottom size={15} />
+          </button>
         )}
+        <button className={`icon-btn ${rightOpen ? "active" : ""}`} onClick={onToggleRight} title={managerMode ? "Toggle Changes & Artifacts" : "Agent (Ctrl+L)"}>
+          <PanelRight size={15} />
+        </button>
       </div>
     </header>
   );

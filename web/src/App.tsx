@@ -61,7 +61,11 @@ export const App: React.FC = () => {
   const [leftView, setLeftView] = useState<ActivityView>("explorer");
   const [leftOpen, setLeftOpen] = useState(() => !isMobileWidth());
   const [rightOpen, setRightOpen] = useState(() => !isMobileWidth());
+  const [managerRailOpen, setManagerRailOpen] = useState(() => !isMobileWidth());
+  const [managerAuxOpen, setManagerAuxOpen] = useState(() => !isMobileWidth());
+  const [agentMaximized, setAgentMaximized] = useState(false);
   const [termOpen, setTermOpen] = useState(false);
+  const [quotaRows, setQuotaRows] = useState<{ modelGroup: string; window: string; remaining: string; resetsAt: string }[]>([]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<PaletteMode>("files");
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -372,6 +376,12 @@ export const App: React.FC = () => {
       })
       .catch(() => {});
     bridgeApi
+      .agyUsage()
+      .then((res) => {
+        if (Array.isArray(res.rows)) setQuotaRows(res.rows);
+      })
+      .catch(() => {});
+    bridgeApi
       .agyModels()
       .then((res) => {
         const fetched = res.models || [];
@@ -600,7 +610,8 @@ export const App: React.FC = () => {
           setManagerMode((v) => !v);
           break;
         case "Ctrl+B":
-          setLeftOpen((v) => !v);
+          if (managerMode) setManagerRailOpen((v) => !v);
+          else setLeftOpen((v) => !v);
           break;
         case "Ctrl+`":
           setTermOpen((v) => !v);
@@ -889,10 +900,30 @@ export const App: React.FC = () => {
         setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, collapsed: !m.collapsed } : m)))
       }
       onRestoreCheckpoint={handleRestoreCheckpoint}
+      isMaximized={managerMode ? !managerRailOpen && !managerAuxOpen : agentMaximized}
+      onToggleMaximize={() => {
+        if (managerMode) {
+          if (managerRailOpen || managerAuxOpen) {
+            setManagerRailOpen(false);
+            setManagerAuxOpen(false);
+          } else {
+            setManagerRailOpen(true);
+            setManagerAuxOpen(true);
+          }
+        } else {
+          setAgentMaximized((v) => !v);
+        }
+      }}
       externalQuote={externalQuote}
       voiceTriggerNonce={voiceTriggerNonce}
     />
   );
+
+  const ctxPct = usage.size > 0 ? Math.min(100, Math.round((usage.used / usage.size) * 100)) : 0;
+  const ctxColor = ctxPct > 85 ? "var(--red)" : ctxPct > 60 ? "var(--amber)" : "var(--accent)";
+  const primaryQuota = quotaRows.find((r) => /five hour/i.test(r.window)) || quotaRows[0] || null;
+  const quotaPct = primaryQuota ? Math.max(0, Math.min(100, parseInt(primaryQuota.remaining, 10) || 0)) : null;
+  const quotaColor = quotaPct === null ? "var(--green)" : quotaPct < 20 ? "var(--red)" : quotaPct < 50 ? "var(--amber)" : "var(--green)";
 
   const gitCount = (gitStatus?.staged.length || 0) + (gitStatus?.unstaged.length || 0) + (gitStatus?.untracked.length || 0);
 
@@ -902,12 +933,24 @@ export const App: React.FC = () => {
         workspace={workspace}
         connState={connState}
         managerMode={managerMode}
-        leftOpen={leftOpen}
-        rightOpen={rightOpen}
+        leftOpen={managerMode ? managerRailOpen : leftOpen}
+        rightOpen={managerMode ? managerAuxOpen : rightOpen}
         termOpen={termOpen}
-        onToggleManager={() => setManagerMode((v) => !v)}
-        onToggleLeft={() => setLeftOpen((v) => !v)}
-        onToggleRight={() => setRightOpen((v) => !v)}
+        onToggleManager={() => {
+          setAgentMaximized(false);
+          setManagerMode((v) => !v);
+        }}
+        onToggleLeft={() => {
+          if (managerMode) setManagerRailOpen((v) => !v);
+          else setLeftOpen((v) => !v);
+        }}
+        onToggleRight={() => {
+          if (managerMode) setManagerAuxOpen((v) => !v);
+          else {
+            setAgentMaximized(false);
+            setRightOpen((v) => !v);
+          }
+        }}
         onToggleTerm={() => setTermOpen((v) => !v)}
         onOpenPalette={(m) => {
           setPaletteMode(m);
@@ -963,11 +1006,16 @@ export const App: React.FC = () => {
           onAcceptChange={(p) => bridgeApi.changesAccept(p).then((r) => setChangedFiles(r.files))}
           onRevertChange={(p) => bridgeApi.changesRevert(p).then((r) => setChangedFiles(r.files))}
           onPickWorkspace={handlePickWorkspace}
+          railOpen={managerRailOpen}
+          auxOpen={managerAuxOpen}
+          onToggleRail={() => setManagerRailOpen((v) => !v)}
+          onToggleAux={() => setManagerAuxOpen((v) => !v)}
         >
           {agentNode}
         </AgentManagerView>
       ) : (
         <div className="workbench">
+          {!agentMaximized && (
           <ActivityBar
             active={leftView}
             leftOpen={leftOpen}
@@ -981,8 +1029,9 @@ export const App: React.FC = () => {
             }}
             onOpenSettings={() => setSettingsOpen(true)}
           />
+          )}
 
-          {(leftOpen || rightOpen) && (
+          {!agentMaximized && (leftOpen || rightOpen) && (
             <div
               className="drawer-backdrop"
               onClick={() => {
@@ -992,7 +1041,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {leftOpen && (
+          {!agentMaximized && leftOpen && (
             <aside className="left-sidebar">
               {leftView === "explorer" && (
                 <ExplorerPanel
@@ -1104,6 +1153,7 @@ export const App: React.FC = () => {
             </aside>
           )}
 
+          {!agentMaximized && (
           <div className="center-col">
             <CodeEditorPane
               tabs={tabs}
@@ -1228,8 +1278,13 @@ export const App: React.FC = () => {
               />
             )}
           </div>
+          )}
 
-          {rightOpen && <aside className="right-agent-panel">{agentNode}</aside>}
+          {rightOpen && (
+            <aside className={`right-agent-panel ${agentMaximized ? "maximized" : ""}`}>
+              {agentNode}
+            </aside>
+          )}
         </div>
       )}
 
@@ -1256,8 +1311,29 @@ export const App: React.FC = () => {
           )}
         </div>
         <div className="statusbar-group">
+          <button
+            className="status-usage"
+            title={`Context Window: ${ctxPct}%${primaryQuota ? ` · Quota (${primaryQuota.modelGroup} ${primaryQuota.window}): ${primaryQuota.remaining}` : ""}`}
+            onClick={() => {
+              setSettingsTab("usage");
+              setSettingsOpen(true);
+            }}
+          >
+            <span>ctx {ctxPct}%</span>
+            <span className="usage-bar-track">
+              <span className="usage-bar-fill" style={{ width: `${Math.max(ctxPct, 2)}%`, background: ctxColor }} />
+            </span>
+            {quotaPct !== null && (
+              <>
+                <span>quota {quotaPct}%</span>
+                <span className="usage-bar-track">
+                  <span className="usage-bar-fill" style={{ width: `${quotaPct}%`, background: quotaColor }} />
+                </span>
+              </>
+            )}
+          </button>
           <span>{models.find((m) => (m.modelId || m.id) === currentModelId)?.name || currentModelId || "No Model"}</span>
-          <span>{changedFiles.length > 0 ? `${changedFiles.length} agent edits` : "UTF-8"}</span>
+          <span>{changedFiles.length > 0 ? `${changedFiles.length} edits` : "UTF-8"}</span>
         </div>
       </footer>
 

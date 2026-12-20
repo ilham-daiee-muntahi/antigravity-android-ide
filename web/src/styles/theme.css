@@ -358,6 +358,17 @@ button:disabled {
   overflow: hidden;
   z-index: 15;
 }
+.right-agent-panel.maximized {
+  position: relative;
+  left: auto;
+  right: auto;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1;
+  border-left: none;
+  box-shadow: none;
+}
 
 .panel-header {
   height: 34px;
@@ -1156,6 +1167,35 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+.status-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+  padding: 1px 4px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.status-usage:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.usage-bar-track {
+  width: 48px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.usage-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
 }
 
 /* Modal Backdrop */
@@ -1235,7 +1275,8 @@ button:disabled {
     z-index: 12;
   }
   .manager-view {
-    grid-template-columns: 1fr;
+    position: relative;
+    grid-template-columns: 1fr !important;
   }
   .manager-rail,
   .manager-aux {
@@ -1244,10 +1285,10 @@ button:disabled {
   .manager-rail.mobile-open,
   .manager-aux.mobile-open {
     display: flex;
-    position: fixed;
-    top: var(--titlebar-h);
-    bottom: var(--statusbar-h);
-    width: min(300px, 88vw);
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: min(300px, 86vw);
     z-index: 60;
     box-shadow: 0 0 32px rgba(0, 0, 0, 0.7);
   }
