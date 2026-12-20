@@ -343,3 +343,156 @@ export async function runInlineEdit({ cwd, filePath, code, selection, instructio
   if (fenced) result = fenced[1];
   return { replacement: result, isSelection: hasSelection };
 }
+
+const RG_BIN = "/data/data/com.termux/files/usr/bin/rg";
+
+export async function generateCommitMessage(cwd) {
+  const workdir = path.resolve(cwd || "/storage/emulated/0/Code/projects");
+  let diff = "";
+  try {
+    const cached = await execFileAsync("git", ["diff", "--cached"], { cwd: workdir, timeout: 8000, maxBuffer: 2 * 1024 * 1024 });
+    diff = cached.stdout || "";
+  } catch {}
+  if (!diff.trim()) {
+    try {
+      const unstaged = await execFileAsync("git", ["diff"], { cwd: workdir, timeout: 8000, maxBuffer: 2 * 1024 * 1024 });
+      diff = unstaged.stdout || "";
+    } catch {}
+  }
+  if (!diff.trim()) throw new Error("No changes to summarize for commit message");
+
+  const prompt = [
+    "Write ONE concise conventional commit message line (max 72 chars) for this git diff.",
+    "Output ONLY the commit message text with no quotes, markdown, or explanation.",
+    diff.slice(0, 12000),
+  ].join("\n\n");
+
+  const { stdout } = await execFileAsync(
+    AGY_BIN,
+    ["--print", "--output-format", "text", "--disable-slash-commands", "--model", "gemini-4-hydrogen-medium", prompt],
+    { cwd: workdir, timeout: 30000, maxBuffer: 512 * 1024 }
+  );
+  const message = stripAnsi(stdout).split("\n")[0].replace(/^["'`]+|["'`]+$/g, "").trim();
+  return { message: message || "chore: update project files" };
+}
+
+export async function searchConversationsFullText(query, maxMatches = 30) {
+  const { items } = await listConversations();
+  const q = String(query || "").trim();
+  if (!q) return { hits: items.slice(0, maxMatches).map((c) => ({ ...c, matchType: "recent", snippet: "" })) };
+
+  const qLower = q.toLowerCase();
+  const hitMap = new Map();
+  for (const c of items) {
+    if (c.title.toLowerCase().includes(qLower) || c.id.toLowerCase().includes(qLower)) {
+      hitMap.set(c.id, { ...c, matchType: "title", snippet: "" });
+    }
+  }
+
+  try {
+    const { stdout } = await execFileAsync(
+      RG_BIN,
+      ["-i", "-l", "--max-count", "1", "-g", "transcript.jsonl", "--", q, BRAIN_DIR],
+      { timeout: 10000, maxBuffer: 2 * 1024 * 1024 }
+    );
+    const byId = new Map(items.map((c) => [c.id, c]));
+    for (const filePath of stdout.split("\n").filter(Boolean)) {
+      if (hitMap.size >= maxMatches) break;
+      const m = filePath.match(/brain\/([0-9a-f-]{36})\//i);
+      if (!m) continue;
+      const id = m[1];
+      if (hitMap.has(id)) continue;
+      const base = byId.get(id) || { id, size: "", modified: "", status: "", title: id.slice(0, 8), line: id };
+      hitMap.set(id, { ...base, matchType: "transcript", snippet: `Matched "${q}" in transcript` });
+    }
+  } catch {}
+
+  const hits = Array.from(hitMap.values()).sort((a, b) => (b.modified || "").localeCompare(a.modified || ""));
+  return { hits: hits.slice(0, maxMatches) };
+}
+
+export async function getSecuritySettings() {
+  const { parsed } = await readSettings();
+  const perms = parsed?.permissions && typeof parsed.permissions === "object" ? parsed.permissions : {};
+  return {
+    enableTerminalSandbox: Boolean(parsed?.enableTerminalSandbox),
+    allowNonWorkspaceAccess: Boolean(parsed?.allowNonWorkspaceAccess),
+    allow: Array.isArray(perms.allow) ? perms.allow.map(String) : [],
+    deny: Array.isArray(perms.deny) ? perms.deny.map(String) : [],
+    hooks: parsed?.hooks && typeof parsed.hooks === "object" ? parsed.hooks : {},
+  };
+}
+
+export async function saveSecuritySettings({ enableTerminalSandbox, allowNonWorkspaceAccess, allow, deny, hooks } = {}) {
+  const { parsed } = await readSettings();
+  const next = parsed && typeof parsed === "object" ? { ...parsed } : {};
+  const perms = next.permissions && typeof next.permissions === "object" ? { ...next.permissions } : {};
+  if (typeof enableTerminalSandbox === "boolean") next.enableTerminalSandbox = enableTerminalSandbox;
+  if (typeof allowNonWorkspaceAccess === "boolean") next.allowNonWorkspaceAccess = allowNonWorkspaceAccess;
+  if (Array.isArray(allow)) perms.allow = allow.map(String).filter(Boolean);
+  if (Array.isArray(deny)) perms.deny = deny.map(String).filter(Boolean);
+  next.permissions = perms;
+  if (hooks !== undefined) next.hooks = hooks;
+  await writeSettings(JSON.stringify(next));
+  return getSecuritySettings();
+}
+
+export async function listCustomizations(workspace) {
+  const skills = [];
+  const rules = [];
+  const scanSkillDir = async (dir, scope) => {
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const skillFile = path.join(dir, e.name, "SKILL.md");
+        try {
+          await fs.access(skillFile);
+          skills.push({ name: e.name, path: skillFile, scope });
+        } catch {}
+      }
+    } catch {}
+  };
+  const scanRulesDir = async (dir, scope) => {
+    try {
+      const entries = await fs.readdir(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (!e.isFile() || !e.name.endsWith(".md")) continue;
+        rules.push({ name: e.name, path: path.join(dir, e.name), scope });
+      }
+    } catch {}
+  };
+
+  await scanSkillDir(path.join(os.homedir(), ".gemini", "config", "skills"), "global");
+  await scanRulesDir(path.join(os.homedir(), ".gemini", "config", "rules"), "global");
+
+  if (workspace) {
+    const ws = path.resolve(workspace);
+    await scanSkillDir(path.join(ws, ".agents", "skills"), "workspace");
+    await scanRulesDir(path.join(ws, ".agents", "rules"), "workspace");
+    for (const rootRule of ["AGENTS.md", "GEMINI.md"]) {
+      const p = path.join(ws, rootRule);
+      try {
+        await fs.access(p);
+        rules.push({ name: rootRule, path: p, scope: "workspace" });
+      } catch {}
+    }
+  }
+
+  const sec = await getSecuritySettings();
+  return { skills, rules, hooks: sec.hooks };
+}
+
+export async function remoteControl(action = "status") {
+  const allowed = new Set(["status", "start", "stop"]);
+  const verb = allowed.has(action) ? action : "status";
+  try {
+    const { stdout, stderr } = await execFileAsync(AGY_BIN, ["remote-control", verb], {
+      timeout: 12000,
+      maxBuffer: 512 * 1024,
+    });
+    return { action: verb, output: stripAnsi([stdout, stderr].filter(Boolean).join("\n")) || `${verb} OK` };
+  } catch (err) {
+    return { action: verb, output: stripAnsi([err.stdout, err.stderr, err.message].filter(Boolean).join("\n")), error: true };
+  }
+}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { marked } from "marked";
-import { Check, FileDiff, FileText, FolderGit2, GitFork, MessageSquare, Plus, RefreshCw, X } from "lucide-react";
+import { Check, FileDiff, FileText, FolderGit2, GitFork, MessageSquare, Pin, Plus, RefreshCw, X } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
 import type { ChangedFile, ConversationSummary } from "../types";
 
@@ -10,6 +10,8 @@ interface Props {
   connected: boolean;
   changedFiles: ChangedFile[];
   conversations: ConversationSummary[];
+  pinnedIds: string[];
+  onTogglePin: (id: string) => void;
   onRefreshConversations: () => void;
   onNewConversation: () => void;
   onOpenConversation: (id: string) => void;
@@ -27,6 +29,8 @@ export const AgentManagerView: React.FC<Props> = ({
   connected,
   changedFiles,
   conversations,
+  pinnedIds,
+  onTogglePin,
   onRefreshConversations,
   onNewConversation,
   onOpenConversation,
@@ -42,10 +46,16 @@ export const AgentManagerView: React.FC<Props> = ({
   const [artifacts, setArtifacts] = useState<{ name: string; path: string; size: number }[]>([]);
   const [artifactContent, setArtifactContent] = useState<{ name: string; content: string } | null>(null);
 
-  const filteredConvs = conversations.filter((c) => {
-    const q = convFilter.toLowerCase();
-    return !q || c.title.toLowerCase().includes(q) || c.id.toLowerCase().includes(q);
-  });
+  const filteredConvs = conversations
+    .filter((c) => {
+      const q = convFilter.toLowerCase();
+      return !q || c.title.toLowerCase().includes(q) || c.id.toLowerCase().includes(q);
+    })
+    .sort((a, b) => {
+      const ap = pinnedIds.includes(a.id) ? 1 : 0;
+      const bp = pinnedIds.includes(b.id) ? 1 : 0;
+      return bp - ap;
+    });
 
   const loadArtifacts = async () => {
     if (!connected || !sessionId) return;
@@ -116,6 +126,17 @@ export const AgentManagerView: React.FC<Props> = ({
                     {c.modified} {c.size ? `· ${c.size}` : ""}
                   </div>
                 </div>
+                <button
+                  className="icon-btn"
+                  style={{ width: 20, height: 20, color: pinnedIds.includes(c.id) ? "var(--amber)" : undefined }}
+                  title={pinnedIds.includes(c.id) ? "Unpin" : "Pin conversation"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTogglePin(c.id);
+                  }}
+                >
+                  <Pin size={11} />
+                </button>
                 <button
                   className="icon-btn"
                   style={{ width: 20, height: 20 }}

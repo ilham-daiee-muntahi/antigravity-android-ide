@@ -2,14 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import {
   ArrowDown,
+  ArrowUp,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Cpu,
   GitBranch,
   Image as ImageIcon,
+  List,
   Mic,
   Plus,
+  Quote,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -61,7 +64,9 @@ interface Props {
   onLocalSlash: (cmd: string) => boolean;
   onShellOutput: (cmd: string, output: string) => void;
   onToggleCollapse: (msgId: string) => void;
-  onRestoreCheckpoint: (checkpointId: string) => void;
+  onRestoreCheckpoint: (checkpointId: string, chatOnly: boolean) => void;
+  externalQuote?: { text: string; nonce: number } | null;
+  voiceTriggerNonce?: number;
 }
 
 const LOCAL_COMMANDS: SlashCommand[] = [
@@ -126,6 +131,8 @@ export const AgentPanel: React.FC<Props> = ({
   onShellOutput,
   onToggleCollapse,
   onRestoreCheckpoint,
+  externalQuote,
+  voiceTriggerNonce,
 }) => {
   const [input, setInput] = useState("");
   const [images, setImages] = useState<ImageAttachment[]>([]);
@@ -136,6 +143,10 @@ export const AgentPanel: React.FC<Props> = ({
   const [lastEscTs, setLastEscTs] = useState(0);
   const [openTrays, setOpenTrays] = useState<Record<string, boolean>>({});
   const [nearBottom, setNearBottom] = useState(true);
+  const [showScrollTop, setShowScrollTop] = useState(false);
+  const [showNav, setShowNav] = useState(false);
+  const [openCpMenuId, setOpenCpMenuId] = useState<string | null>(null);
+  const [selQuote, setSelQuote] = useState<string>("");
   const [showOrchStrip, setShowOrchStrip] = useState(false);
 
   const isOrchModel = (idOrName: string) => /orchestrator/i.test(idOrName);
@@ -179,6 +190,29 @@ export const AgentPanel: React.FC<Props> = ({
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     setNearBottom(dist < 72);
+    setShowScrollTop(el.scrollTop > 220);
+  };
+
+  useEffect(() => {
+    if (externalQuote?.text) {
+      setInput((prev) => `${prev ? prev + "\n\n" : ""}${externalQuote.text}\n`);
+    }
+  }, [externalQuote?.nonce]);
+
+  useEffect(() => {
+    if (voiceTriggerNonce && voiceTriggerNonce > 0) {
+      handleVoice();
+    }
+  }, [voiceTriggerNonce]);
+
+  const turnItems = useMemo(
+    () => messages.filter((m) => m.kind === "user"),
+    [messages]
+  );
+
+  const captureSelectionQuote = () => {
+    const sel = window.getSelection()?.toString().trim() || "";
+    setSelQuote(sel.length > 0 && sel.length < 2000 ? sel : "");
   };
 
   useEffect(() => {
@@ -335,10 +369,41 @@ export const AgentPanel: React.FC<Props> = ({
             <span style={{ fontSize: 10, color: "var(--text-muted)", fontWeight: 400 }}>{usagePct}% ctx</span>
           )}
         </span>
-        <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={onNewConversation} title="New Conversation (Ctrl+N)">
-          <Plus size={14} />
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+          {turnItems.length > 1 && (
+            <button
+              className={`icon-btn ${showNav ? "active" : ""}`}
+              style={{ width: 24, height: 24 }}
+              onClick={() => setShowNav((v) => !v)}
+              title="Conversation Navigator"
+            >
+              <List size={13} />
+            </button>
+          )}
+          <button className="icon-btn" style={{ width: 24, height: 24 }} onClick={onNewConversation} title="New Conversation (Ctrl+N)">
+            <Plus size={14} />
+          </button>
+        </div>
       </div>
+
+      {showNav && turnItems.length > 0 && (
+        <div style={{ maxHeight: 150, overflowY: "auto", borderBottom: "1px solid var(--border)", background: "var(--bg-activity)", padding: 4 }}>
+          {turnItems.map((t, i) => (
+            <div
+              key={t.id}
+              className="tree-row"
+              style={{ fontSize: 11.5 }}
+              onClick={() => {
+                document.getElementById(`msg-${t.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+                setShowNav(false);
+              }}
+            >
+              <span className="kbd">#{i + 1}</span>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{t.text.slice(0, 64)}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="agent-toolbar">
         <div style={{ flex: 1, minWidth: 112 }}>
@@ -418,7 +483,7 @@ export const AgentPanel: React.FC<Props> = ({
       )}
 
       <div className="agent-scroll-wrap">
-        <div className="agent-messages" ref={scrollRef} onScroll={handleScroll}>
+        <div className="agent-messages" ref={scrollRef} onScroll={handleScroll} onMouseUp={captureSelectionQuote} onTouchEnd={captureSelectionQuote}>
           {messages.length === 0 && (
             <div className="empty-state" style={{ padding: "24px 12px" }}>
               <Sparkles size={26} color="#6366f1" />
@@ -524,17 +589,46 @@ export const AgentPanel: React.FC<Props> = ({
             const m = node.item;
             if (m.kind === "user") {
               const hasCp = Boolean(m.checkpointId && checkpointIdsWithFiles.has(m.checkpointId));
+              const isMenuOpen = openCpMenuId === m.id;
               return (
-                <div key={m.id} style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
+                <div key={m.id} id={`msg-${m.id}`} style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
                   <div className="msg-user">{m.text}</div>
-                  {hasCp && m.checkpointId && (
-                    <button
-                      className="checkpoint-btn"
-                      onClick={() => onRestoreCheckpoint(m.checkpointId!)}
-                      title="Revert all file edits from this turn onward"
-                    >
-                      <RotateCcw size={10} /> Restore checkpoint
-                    </button>
+                  {m.checkpointId && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 4, marginTop: 2 }}>
+                      <button
+                        className="checkpoint-btn"
+                        onClick={() => setOpenCpMenuId(isMenuOpen ? null : m.id)}
+                        title="Revert to this turn"
+                      >
+                        <RotateCcw size={10} /> Revert
+                      </button>
+                      {isMenuOpen && (
+                        <>
+                          <button
+                            className="checkpoint-btn"
+                            style={{ color: "var(--text-dim)" }}
+                            onClick={() => {
+                              setOpenCpMenuId(null);
+                              onRestoreCheckpoint(m.checkpointId!, true);
+                            }}
+                          >
+                            Chat Only
+                          </button>
+                          {hasCp && (
+                            <button
+                              className="checkpoint-btn"
+                              style={{ color: "var(--amber)" }}
+                              onClick={() => {
+                                setOpenCpMenuId(null);
+                                onRestoreCheckpoint(m.checkpointId!, false);
+                              }}
+                            >
+                              Files + Chat
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
               );
@@ -571,6 +665,31 @@ export const AgentPanel: React.FC<Props> = ({
             </div>
           )}
         </div>
+
+        {selQuote && (
+          <button
+            className="scroll-bottom-fab"
+            style={{ left: 12, right: "auto", bottom: 10, background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" }}
+            onClick={() => {
+              const quoted = selQuote.split("\n").map((l) => `> ${l}`).join("\n");
+              setInput((prev) => `${prev ? prev + "\n\n" : ""}${quoted}\n\n`);
+              setSelQuote("");
+              window.getSelection()?.removeAllRanges();
+            }}
+          >
+            <Quote size={11} /> Quote
+          </button>
+        )}
+
+        {showScrollTop && (
+          <button
+            className="scroll-bottom-fab"
+            style={{ top: 10, bottom: "auto", right: 12 }}
+            onClick={() => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
+          >
+            <ArrowUp size={12} /> Top
+          </button>
+        )}
 
         {!nearBottom && (
           <button className="scroll-bottom-fab" onClick={jumpToBottom}>

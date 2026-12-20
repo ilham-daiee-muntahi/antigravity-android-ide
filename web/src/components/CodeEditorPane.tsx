@@ -116,6 +116,7 @@ interface Props {
   onReloadFromDisk: (id: string) => void;
   onViewDiskDiff: (tab: EditorTab) => void;
   onDismissDiskChange: (id: string) => void;
+  onDiffComment?: (filePath: string, lineNum: number, lineText: string, comment: string) => void;
   jumpTarget?: { path: string; line: number; col?: number; nonce: number } | null;
 }
 
@@ -140,6 +141,7 @@ export const CodeEditorPane: React.FC<Props> = ({
   onReloadFromDisk,
   onViewDiskDiff,
   onDismissDiskChange,
+  onDiffComment,
   jumpTarget,
 }) => {
   const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) || null, [tabs, activeTabId]);
@@ -149,6 +151,8 @@ export const CodeEditorPane: React.FC<Props> = ({
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [commentLineIdx, setCommentLineIdx] = useState<number | null>(null);
+  const [commentText, setCommentText] = useState("");
 
   const previewExt = activeTab?.path.split(".").pop()?.toLowerCase() || "";
   const canPreview = Boolean(activeTab && !activeTab.isDiff && ["md", "markdown", "html", "htm"].includes(previewExt));
@@ -410,10 +414,52 @@ export const CodeEditorPane: React.FC<Props> = ({
           </div>
           <div className="diff-scroll">
             {diffRows.map((row, idx) => (
-              <div key={idx} className={`diff-line ${row.type === "add" ? "add" : row.type === "rem" ? "rem" : ""}`}>
-                <span className="diff-line-prefix">{row.type === "add" ? "+" : row.type === "rem" ? "-" : " "}</span>
-                <span>{row.text}</span>
-              </div>
+              <React.Fragment key={idx}>
+                <div
+                  className={`diff-line ${row.type === "add" ? "add" : row.type === "rem" ? "rem" : ""}`}
+                  style={{ cursor: onDiffComment ? "pointer" : "default" }}
+                  title={onDiffComment ? "Tap to add comment for Agent" : undefined}
+                  onClick={() => {
+                    if (!onDiffComment) return;
+                    setCommentLineIdx((cur) => (cur === idx ? null : idx));
+                    setCommentText("");
+                  }}
+                >
+                  <span className="diff-line-prefix">{row.type === "add" ? "+" : row.type === "rem" ? "-" : " "}</span>
+                  <span>{row.text}</span>
+                </div>
+                {commentLineIdx === idx && onDiffComment && activeTab && (
+                  <div style={{ display: "flex", gap: 6, padding: "6px 10px", background: "var(--bg-surface)", borderTop: "1px solid var(--border)", borderBottom: "1px solid var(--border)" }}>
+                    <input
+                      className="input"
+                      autoFocus
+                      placeholder="Comment on this diff line for Agent..."
+                      value={commentText}
+                      onChange={(e) => setCommentText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && commentText.trim()) {
+                          onDiffComment(activeTab.path, idx + 1, row.text, commentText.trim());
+                          setCommentLineIdx(null);
+                          setCommentText("");
+                        } else if (e.key === "Escape") {
+                          setCommentLineIdx(null);
+                        }
+                      }}
+                    />
+                    <button
+                      className="btn btn-primary"
+                      disabled={!commentText.trim()}
+                      onClick={() => {
+                        onDiffComment(activeTab.path, idx + 1, row.text, commentText.trim());
+                        setCommentLineIdx(null);
+                        setCommentText("");
+                      }}
+                    >
+                      Send
+                    </button>
+                  </div>
+                )}
+              </React.Fragment>
             ))}
           </div>
         </>

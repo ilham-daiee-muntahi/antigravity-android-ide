@@ -1,11 +1,16 @@
 package com.antigravity.ide
 
 import android.annotation.SuppressLint
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.KeyEvent
@@ -21,6 +26,9 @@ import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -33,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var termuxLauncher: TermuxBridgeLauncher
     private val prefs by lazy { getSharedPreferences("agy_ide_prefs", Context.MODE_PRIVATE) }
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingDeepLinkPrompt: String = ""
 
     private val filePickerLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -87,6 +96,8 @@ class MainActivity : AppCompatActivity() {
         window.navigationBarColor = Color.parseColor("#111114")
 
         termuxLauncher = TermuxBridgeLauncher(this)
+        ensureNotificationChannel()
+        captureDeepLink(intent)
 
         val assetLoader = WebViewAssetLoader.Builder()
             .setHttpAllowed(true)
@@ -196,12 +207,43 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        captureDeepLink(intent)
+        if (pendingDeepLinkPrompt.isNotBlank() && ::webView.isInitialized) {
+            val safe = pendingDeepLinkPrompt.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+            webView.evaluateJavascript("window.__agyOnDeepLinkPrompt && window.__agyOnDeepLinkPrompt('$safe')", null)
+        }
         if (intent.action == "com.antigravity.ide.TERMUX_RESULT") {
             val bundle = intent.getBundleExtra("result")
             val exitCode = bundle?.getInt("exitCode", -1) ?: -1
             val stderr = bundle?.getString("stderr")?.trim().orEmpty()
             val summary = if (exitCode == 0) "exit=0" else "exit=$exitCode $stderr".trim()
             notifyWebTermuxResult(summary)
+        }
+    }
+
+    private fun captureDeepLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "antigravity" && data.host == "open") {
+            val prompt = data.getQueryParameter("prompt").orEmpty().trim()
+            if (prompt.isNotBlank()) {
+                pendingDeepLinkPrompt = prompt
+            }
+        }
+    }
+
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(NotificationManager::class.java)
+            if (mgr.getNotificationChannel("antigravity_automations") == null) {
+                val ch = NotificationChannel(
+                    "antigravity_automations",
+                    "Automations",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "Notifications when scheduled Antigravity automations complete."
+                }
+                mgr.createNotificationChannel(ch)
+            }
         }
     }
 
@@ -223,6 +265,9 @@ class MainActivity : AppCompatActivity() {
         val shift = event.isShiftPressed
         return when (event.keyCode) {
             KeyEvent.KEYCODE_P -> if (shift) "Ctrl+Shift+P" else "Ctrl+P"
+            KeyEvent.KEYCODE_K -> if (shift) "Ctrl+Shift+K" else "Ctrl+K"
+            KeyEvent.KEYCODE_M -> if (!shift) "Ctrl+M" else null
+            KeyEvent.KEYCODE_J -> if (!shift) "Ctrl+J" else null
             KeyEvent.KEYCODE_F -> if (shift) "Ctrl+Shift+F" else null
             KeyEvent.KEYCODE_O -> if (shift) "Ctrl+Shift+O" else null
             KeyEvent.KEYCODE_G -> if (!shift) "Ctrl+G" else null
@@ -300,6 +345,30 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 false
             }
+        }
+
+        @JavascriptInterface
+        fun consumeDeepLinkPrompt(): String {
+            val p = pendingDeepLinkPrompt
+            pendingDeepLinkPrompt = ""
+            return p
+        }
+
+        @JavascriptInterface
+        fun showNotification(title: String, body: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            val n = NotificationCompat.Builder(this@MainActivity, "antigravity_automations")
+                .setSmallIcon(R.drawable.ic_launcher)
+                .setContentTitle(title.ifBlank { "Antigravity IDE" })
+                .setContentText(body.take(160))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body.take(500)))
+                .setAutoCancel(true)
+                .build()
+            NotificationManagerCompat.from(this@MainActivity).notify((System.currentTimeMillis() and 0x7fffffff).toInt(), n)
         }
 
         @JavascriptInterface

@@ -2,17 +2,22 @@ import type {
   AgentMessageItem,
   AgyModel,
   AgyMode,
+  AutomationItem,
   BridgeConnState,
   ChangedFile,
   CheckpointInfo,
+  ConversationSearchHit,
   ConversationSummary,
+  CustomizationsData,
   DiagnosticItem,
   FsEntry,
   GitStatus,
   OrchestratorConfig,
   PermissionRequest,
   SearchFileGroup,
+  SecuritySettings,
   SlashCommand,
+  WorktreeItem,
 } from "../types";
 
 export interface AndroidBridgeInterface {
@@ -28,6 +33,8 @@ export interface AndroidBridgeInterface {
   requestTermuxPermission(): void;
   startVoiceInput(): boolean;
   setSystemBarTheme?(hexColor: string, isLight: boolean): void;
+  showNotification?(title: string, body: string): void;
+  consumeDeepLinkPrompt?(): string;
 }
 
 declare global {
@@ -36,6 +43,7 @@ declare global {
     __agyDispatchShortcut?: (combo: string) => void;
     __agyOnTermuxResult?: (payload: string) => void;
     __agyOnVoiceResult?: (text: string) => void;
+    __agyOnDeepLinkPrompt?: (prompt: string) => void;
     __agyHandleBack?: () => boolean;
   }
 }
@@ -183,6 +191,38 @@ export const bridgeApi = {
       method: "POST",
       body: JSON.stringify({ cwd, action }),
     }),
+  gitAmend: (cwd: string, message = "") =>
+    apiFetch<{ output: string; status: GitStatus }>("/api/git/amend", {
+      method: "POST",
+      body: JSON.stringify({ cwd, message }),
+    }),
+  gitGenerateCommit: (cwd: string) =>
+    apiFetch<{ message: string }>("/api/git/generate-commit", {
+      method: "POST",
+      body: JSON.stringify({ cwd }),
+    }),
+  gitBranchDiff: (cwd: string, base = "") =>
+    apiFetch<{ baseBranch: string; files: { status: string; path: string; absPath: string }[] }>(
+      `/api/git/branch-diff?cwd=${encodeURIComponent(cwd)}&base=${encodeURIComponent(base)}`
+    ),
+  gitBranchFileDiff: (cwd: string, base: string, filePath: string) =>
+    apiFetch<{ baseBranch: string; path: string; absPath: string; original: string; modified: string }>(
+      `/api/git/branch-file-diff?cwd=${encodeURIComponent(cwd)}&base=${encodeURIComponent(base)}&path=${encodeURIComponent(filePath)}`
+    ),
+  gitWorktrees: (cwd: string) =>
+    apiFetch<{ isRepo: boolean; root: string | null; worktrees: WorktreeItem[] }>(
+      `/api/git/worktrees?cwd=${encodeURIComponent(cwd)}`
+    ),
+  gitWorktreeAdd: (cwd: string, branch: string, baseBranch = "") =>
+    apiFetch<{ path: string; branch: string; output: string }>("/api/git/worktrees/add", {
+      method: "POST",
+      body: JSON.stringify({ cwd, branch, baseBranch }),
+    }),
+  gitWorktreeRemove: (cwd: string, worktreePath: string, force = false) =>
+    apiFetch<{ output: string }>("/api/git/worktrees/remove", {
+      method: "POST",
+      body: JSON.stringify({ cwd, path: worktreePath, force }),
+    }),
 
   agyModels: (refresh = false) =>
     apiFetch<{ models: AgyModel[] }>(`/api/agy/models${refresh ? "?refresh=1" : ""}`),
@@ -251,6 +291,41 @@ export const bridgeApi = {
     apiFetch<OrchestratorConfig>("/api/agy/orchestrator", {
       method: "PUT",
       body: JSON.stringify(cfg),
+    }),
+  agySearchConversations: (q: string) =>
+    apiFetch<{ hits: ConversationSearchHit[] }>(`/api/agy/conversations/search?q=${encodeURIComponent(q)}`),
+  agySecurity: () => apiFetch<SecuritySettings>("/api/agy/security"),
+  agySaveSecurity: (patch: Partial<SecuritySettings>) =>
+    apiFetch<SecuritySettings>("/api/agy/security", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  agyCustomizations: (workspace: string) =>
+    apiFetch<CustomizationsData>(`/api/agy/customizations?workspace=${encodeURIComponent(workspace)}`),
+  agyRemoteControl: (action?: "status" | "start" | "stop") =>
+    action
+      ? apiFetch<{ action: string; output: string; error?: boolean }>("/api/agy/remote-control", {
+          method: "POST",
+          body: JSON.stringify({ action }),
+        })
+      : apiFetch<{ action: string; output: string; error?: boolean }>("/api/agy/remote-control"),
+  automationsList: () => apiFetch<{ items: AutomationItem[] }>("/api/automations"),
+  automationsCreate: (payload: { name: string; prompt: string; cwd: string; model: string; intervalMinutes: number }) =>
+    apiFetch<AutomationItem>("/api/automations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  automationsUpdate: (id: string, patch: Partial<AutomationItem>) =>
+    apiFetch<AutomationItem>("/api/automations", {
+      method: "PUT",
+      body: JSON.stringify({ id, ...patch }),
+    }),
+  automationsDelete: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/automations?id=${encodeURIComponent(id)}`, { method: "DELETE" }),
+  automationsRun: (id: string) =>
+    apiFetch<AutomationItem>("/api/automations/run", {
+      method: "POST",
+      body: JSON.stringify({ id }),
     }),
   agyArtifacts: (conversationId: string) =>
     apiFetch<{ artifacts: { name: string; path: string; size: number; mtime: number }[] }>(

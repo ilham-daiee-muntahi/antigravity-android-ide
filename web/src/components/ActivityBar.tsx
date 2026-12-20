@@ -1,5 +1,5 @@
 import React from "react";
-import { Blocks, Files, GitBranch, MessageSquare, Search, Settings } from "lucide-react";
+import { Blocks, Clock, Files, GitBranch, MessageSquare, Search, Settings } from "lucide-react";
 import type { ActivityView } from "../types";
 
 interface Props {
@@ -15,8 +15,9 @@ export const ActivityBar: React.FC<Props> = ({ active, leftOpen, gitCount, onSel
     { id: "explorer", title: "Explorer", icon: <Files size={18} /> },
     { id: "search", title: "Search & Replace (Ctrl+Shift+F)", icon: <Search size={18} /> },
     { id: "git", title: "Source Control", icon: <GitBranch size={18} />, badge: gitCount || undefined },
-    { id: "plugins", title: "Plugins & MCP", icon: <Blocks size={18} /> },
-    { id: "conversations", title: "Conversations", icon: <MessageSquare size={18} /> },
+    { id: "plugins", title: "Plugins, Skills & MCP", icon: <Blocks size={18} /> },
+    { id: "conversations", title: "Conversations (Ctrl+K)", icon: <MessageSquare size={18} /> },
+    { id: "automations", title: "Automations", icon: <Clock size={18} /> },
   ];
 
   return (

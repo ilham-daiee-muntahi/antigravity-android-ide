@@ -15,14 +15,27 @@ import type { FsEntry } from "../types";
 
 interface Props {
   workspace: string;
+  extraFolders: string[];
   activeFile: string | null;
   onOpenFile: (path: string) => void;
+  onAddFolder: () => void;
+  onRemoveFolder: (path: string) => void;
   refreshTick: number;
   connected: boolean;
 }
 
-export const ExplorerPanel: React.FC<Props> = ({ workspace, activeFile, onOpenFile, refreshTick, connected }) => {
+export const ExplorerPanel: React.FC<Props> = ({
+  workspace,
+  extraFolders,
+  activeFile,
+  onOpenFile,
+  onAddFolder,
+  onRemoveFolder,
+  refreshTick,
+  connected,
+}) => {
   const [rootItems, setRootItems] = useState<FsEntry[]>([]);
+  const [extraItems, setExtraItems] = useState<Record<string, FsEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, FsEntry[]>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,7 +58,13 @@ export const ExplorerPanel: React.FC<Props> = ({ workspace, activeFile, onOpenFi
     if (!connected) return;
     loadDir(workspace, true);
     setExpanded({});
-  }, [workspace, refreshTick, connected]);
+    extraFolders.forEach((f) => {
+      bridgeApi
+        .tree(f, 1)
+        .then((res) => setExtraItems((p) => ({ ...p, [f]: res.items })))
+        .catch(() => {});
+    });
+  }, [workspace, extraFolders.join("|"), refreshTick, connected]);
 
   const toggleDir = async (entry: FsEntry) => {
     if (expanded[entry.path]) {
@@ -142,6 +161,9 @@ export const ExplorerPanel: React.FC<Props> = ({ workspace, activeFile, onOpenFi
           <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={() => loadDir(workspace, true)} title="Refresh">
             <RefreshCw size={13} />
           </button>
+          <button className="icon-btn" style={{ width: 22, height: 22 }} onClick={onAddFolder} title="Add Folder to Workspace">
+            <FolderOpen size={13} />
+          </button>
         </div>
       </div>
       <div className="panel-scroll">
@@ -151,10 +173,21 @@ export const ExplorerPanel: React.FC<Props> = ({ workspace, activeFile, onOpenFi
           <div className="empty-state" style={{ color: "var(--red)" }}>{error}</div>
         ) : loading && rootItems.length === 0 ? (
           <div className="empty-state">Loading files...</div>
-        ) : rootItems.length === 0 ? (
-          <div className="empty-state">Empty folder</div>
         ) : (
-          renderNodes(rootItems, workspace, 0)
+          <>
+            {rootItems.length === 0 ? <div className="empty-state">Empty folder</div> : renderNodes(rootItems, workspace, 0)}
+            {extraFolders.map((folder) => (
+              <div key={folder} style={{ borderTop: "1px solid var(--border)", marginTop: 6, paddingTop: 4 }}>
+                <div className="panel-header" style={{ height: 24, minHeight: 24, padding: "0 8px" }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{folder.split("/").pop()}</span>
+                  <button className="icon-btn" style={{ width: 18, height: 18 }} onClick={() => onRemoveFolder(folder)} title="Remove folder">
+                    <Trash2 size={10} />
+                  </button>
+                </div>
+                {renderNodes(extraItems[folder] || [], folder, 0)}
+              </div>
+            ))}
+          </>
         )}
       </div>
     </div>

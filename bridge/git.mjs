@@ -194,4 +194,126 @@ export async function gitPullPush(cwd, action = "status") {
   return { output: (stdout + "\n" + stderr).trim(), status: await getGitStatus(root) };
 }
 
+export async function gitAmend(cwd, message = "") {
+  const root = await getGitRoot(cwd);
+  if (!root) throw new Error("Not a git repository");
+  const args = message && message.trim()
+    ? ["commit", "--amend", "-m", message.trim()]
+    : ["commit", "--amend", "--no-edit"];
+  const { stdout, stderr } = await execFileAsync("git", args, { cwd: root, timeout: 15000 });
+  return { output: (stdout + "\n" + stderr).trim(), status: await getGitStatus(root) };
+}
+
+async function detectBaseBranch(root, preferred = "") {
+  if (preferred && preferred.trim()) return preferred.trim();
+  const { branches } = await getGitBranches(root);
+  if (branches.includes("main")) return "main";
+  if (branches.includes("master")) return "master";
+  return branches[0] || "HEAD~1";
+}
+
+export async function gitBranchDiff(cwd, baseBranch = "") {
+  const root = await getGitRoot(cwd);
+  if (!root) return { baseBranch: "", files: [] };
+  const base = await detectBaseBranch(root, baseBranch);
+  try {
+    const { stdout } = await execFileAsync("git", ["diff", "--name-status", `${base}...HEAD`], {
+      cwd: root,
+      timeout: 10000,
+    });
+    const files = stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        const parts = line.split("\t");
+        const status = parts[0] || "M";
+        const filePath = parts[parts.length - 1] || "";
+        return { status, path: filePath, absPath: path.join(root, filePath) };
+      });
+    return { baseBranch: base, root, files };
+  } catch (err) {
+    return { baseBranch: base, root, files: [], error: err.message };
+  }
+}
+
+export async function gitBranchFileDiff(cwd, baseBranch, filePath) {
+  const root = await getGitRoot(cwd);
+  if (!root) throw new Error("Not a git repository");
+  const base = await detectBaseBranch(root, baseBranch);
+  const relPath = path.isAbsolute(filePath) ? path.relative(root, filePath) : filePath;
+  const absPath = path.join(root, relPath);
+  let original = "";
+  try {
+    const { stdout } = await execFileAsync("git", ["show", `${base}:${relPath}`], {
+      cwd: root,
+      timeout: 8000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    original = stdout;
+  } catch {}
+  let modified = "";
+  try {
+    modified = await fs.readFile(absPath, "utf8");
+  } catch {}
+  return { baseBranch: base, root, path: relPath, absPath, original, modified };
+}
+
+export async function gitWorktreeList(cwd) {
+  const root = await getGitRoot(cwd);
+  if (!root) return { isRepo: false, root: null, worktrees: [] };
+  const { stdout } = await execFileAsync("git", ["worktree", "list", "--porcelain"], {
+    cwd: root,
+    timeout: 8000,
+  });
+  const worktrees = [];
+  let cur = null;
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (cur) worktrees.push(cur);
+      cur = null;
+      continue;
+    }
+    if (line.startsWith("worktree ")) {
+      cur = { path: line.slice(9).trim(), head: "", branch: "", isMain: worktrees.length === 0 };
+    } else if (cur && line.startsWith("HEAD ")) {
+      cur.head = line.slice(5, 13).trim();
+    } else if (cur && line.startsWith("branch ")) {
+      cur.branch = line.slice(7).replace(/^refs\/heads\//, "").trim();
+    }
+  }
+  if (cur) worktrees.push(cur);
+  return { isRepo: true, root, worktrees };
+}
+
+export async function gitWorktreeAdd(cwd, branch, baseBranch = "") {
+  const root = await getGitRoot(cwd);
+  if (!root) throw new Error("Not a git repository");
+  if (!branch || !branch.trim()) throw new Error("Branch name required");
+  const cleanBranch = branch.trim();
+  const safeName = cleanBranch.replace(/[^a-zA-Z0-9._-]/g, "-");
+  const repoName = path.basename(root);
+  const targetDir = path.join(path.dirname(root), `${repoName}-worktrees`, safeName);
+  await fs.mkdir(path.dirname(targetDir), { recursive: true });
+
+  const { branches } = await getGitBranches(root);
+  const args = branches.includes(cleanBranch)
+    ? ["worktree", "add", targetDir, cleanBranch]
+    : baseBranch
+      ? ["worktree", "add", "-b", cleanBranch, targetDir, baseBranch]
+      : ["worktree", "add", "-b", cleanBranch, targetDir];
+
+  const { stdout, stderr } = await execFileAsync("git", args, { cwd: root, timeout: 20000 });
+  return { path: targetDir, branch: cleanBranch, output: (stdout + "\n" + stderr).trim() };
+}
+
+export async function gitWorktreeRemove(cwd, worktreePath, force = false) {
+  const root = await getGitRoot(cwd);
+  if (!root) throw new Error("Not a git repository");
+  if (!worktreePath) throw new Error("worktreePath required");
+  const args = force ? ["worktree", "remove", "--force", worktreePath] : ["worktree", "remove", worktreePath];
+  const { stdout, stderr } = await execFileAsync("git", args, { cwd: root, timeout: 15000 });
+  return { output: (stdout + "\n" + stderr).trim() };
+}
+
 export { stripLeadingPrefix };

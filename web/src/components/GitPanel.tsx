@@ -1,19 +1,32 @@
 import React, { useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Check, GitBranch, Minus, Plus, RefreshCw, Undo2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, FolderGit2, GitBranch, Minus, Plus, RefreshCw, Sparkles, Trash2, Undo2 } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
 import { ThemedSelect } from "./ThemedSelect";
-import type { GitStatus } from "../types";
+import type { GitStatus, WorktreeItem } from "../types";
 
 interface Props {
   workspace: string;
   connected: boolean;
   onStatusChange: (status: GitStatus) => void;
   onOpenDiff: (path: string, staged: boolean) => void;
+  onOpenBranchDiff: (baseBranch: string, relPath: string) => void;
+  onSwitchWorkspace: (path: string) => void;
 }
 
-export const GitPanel: React.FC<Props> = ({ workspace, connected, onStatusChange, onOpenDiff }) => {
+export const GitPanel: React.FC<Props> = ({
+  workspace,
+  connected,
+  onStatusChange,
+  onOpenDiff,
+  onOpenBranchDiff,
+  onSwitchWorkspace,
+}) => {
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [branches, setBranches] = useState<string[]>([]);
+  const [branchDiffFiles, setBranchDiffFiles] = useState<{ status: string; path: string; absPath: string }[]>([]);
+  const [baseBranch, setBaseBranch] = useState("");
+  const [worktrees, setWorktrees] = useState<WorktreeItem[]>([]);
+  const [amend, setAmend] = useState(false);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [log, setLog] = useState("");
@@ -25,8 +38,15 @@ export const GitPanel: React.FC<Props> = ({ workspace, connected, onStatusChange
       setStatus(s);
       onStatusChange(s);
       if (s.isRepo) {
-        const b = await bridgeApi.gitBranches(workspace);
+        const [b, wt, bd] = await Promise.all([
+          bridgeApi.gitBranches(workspace),
+          bridgeApi.gitWorktrees(workspace),
+          bridgeApi.gitBranchDiff(workspace),
+        ]);
         setBranches(b.branches);
+        setWorktrees(wt.worktrees || []);
+        setBaseBranch(bd.baseBranch || "");
+        setBranchDiffFiles(bd.files || []);
       }
     } catch (err) {
       setLog((err as Error).message);
@@ -112,24 +132,47 @@ export const GitPanel: React.FC<Props> = ({ workspace, connected, onStatusChange
             <textarea
               className="textarea"
               rows={2}
-              placeholder="Commit message..."
+              placeholder={amend ? "Amend commit message (blank keeps existing)..." : "Commit message..."}
               value={message}
               onChange={(e) => setMessage(e.target.value)}
             />
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11.5 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 5, color: "var(--text-dim)" }}>
+                <input type="checkbox" checked={amend} onChange={(e) => setAmend(e.target.checked)} />
+                Amend last commit
+              </label>
+              <button
+                className="btn"
+                style={{ padding: "2px 6px", fontSize: 10.5 }}
+                disabled={busy}
+                onClick={() =>
+                  runAction(async () => {
+                    const res = await bridgeApi.gitGenerateCommit(workspace);
+                    setMessage(res.message || "");
+                    return { output: "Generated commit message." };
+                  })
+                }
+              >
+                <Sparkles size={11} color="#a78bfa" /> AI Msg
+              </button>
+            </div>
             <div style={{ display: "flex", gap: 6 }}>
               <button
                 className="btn btn-primary"
                 style={{ flex: 1 }}
-                disabled={busy || !message.trim()}
+                disabled={busy || (!amend && !message.trim())}
                 onClick={() =>
                   runAction(async () => {
-                    const res = await bridgeApi.gitCommit(workspace, message);
+                    const res = amend
+                      ? await bridgeApi.gitAmend(workspace, message)
+                      : await bridgeApi.gitCommit(workspace, message);
                     setMessage("");
+                    setAmend(false);
                     return res;
-                  }, "Committed")
+                  }, amend ? "Amended" : "Committed")
                 }
               >
-                <Check size={13} /> Commit
+                <Check size={13} /> {amend ? "Amend" : "Commit"}
               </button>
               <button
                 className="btn"
@@ -233,6 +276,69 @@ export const GitPanel: React.FC<Props> = ({ workspace, connected, onStatusChange
                 ))}
               </div>
             )}
+            {branchDiffFiles.length > 0 && (
+              <div>
+                <div style={{ fontSize: 10.5, color: "var(--text-muted)", textTransform: "uppercase", marginBottom: 4 }}>
+                  Branch vs {baseBranch} ({branchDiffFiles.length})
+                </div>
+                {branchDiffFiles.map((f) => (
+                  <div key={`bd-${f.path}`} className="tree-row" onClick={() => onOpenBranchDiff(baseBranch, f.path)}>
+                    <span style={{ color: "var(--violet)", fontFamily: "var(--font-mono)", fontSize: 11 }}>{f.status}</span>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", flex: 1 }}>{f.path}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+                <span style={{ fontSize: 10.5, color: "var(--text-muted)", textTransform: "uppercase" }}>
+                  Worktrees ({worktrees.length})
+                </span>
+                <button
+                  className="icon-btn"
+                  style={{ width: 20, height: 20 }}
+                  title="New Worktree"
+                  onClick={() => {
+                    const br = window.prompt("Branch name for new worktree:");
+                    if (!br?.trim()) return;
+                    runAction(async () => {
+                      const res = await bridgeApi.gitWorktreeAdd(workspace, br.trim());
+                      return { output: `Created worktree: ${res.path}` };
+                    });
+                  }}
+                >
+                  <Plus size={12} />
+                </button>
+              </div>
+              {worktrees.map((wt) => (
+                <div
+                  key={wt.path}
+                  className={`tree-row ${wt.path === workspace ? "active" : ""}`}
+                  onClick={() => onSwitchWorkspace(wt.path)}
+                  title={wt.path}
+                >
+                  <FolderGit2 size={12} color="var(--accent)" />
+                  <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", fontSize: 11.5 }}>
+                    {wt.branch || wt.head}
+                  </span>
+                  {!wt.isMain && (
+                    <button
+                      className="icon-btn"
+                      style={{ width: 20, height: 20 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (window.confirm(`Remove worktree ${wt.branch || wt.path}?`)) {
+                          runAction(() => bridgeApi.gitWorktreeRemove(workspace, wt.path, false));
+                        }
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
           </>
         )}
       </div>

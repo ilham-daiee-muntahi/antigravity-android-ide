@@ -107,6 +107,54 @@ export interface ConversationSummary {
   line: string;
 }
 
+export interface ConversationSearchHit extends ConversationSummary {
+  matchType?: string;
+  snippet?: string;
+}
+
+export interface WorktreeItem {
+  path: string;
+  head: string;
+  branch: string;
+  isMain: boolean;
+}
+
+export interface SecuritySettings {
+  enableTerminalSandbox: boolean;
+  allowNonWorkspaceAccess: boolean;
+  allow: string[];
+  deny: string[];
+  hooks: Record<string, unknown>;
+}
+
+export interface CustomizationEntry {
+  name: string;
+  path: string;
+  scope: "global" | "workspace";
+}
+
+export interface CustomizationsData {
+  skills: CustomizationEntry[];
+  rules: CustomizationEntry[];
+  hooks: Record<string, unknown>;
+}
+
+export interface AutomationItem {
+  id: string;
+  name: string;
+  prompt: string;
+  cwd: string;
+  model: string;
+  intervalMinutes: number;
+  enabled: boolean;
+  lastRunAt: number;
+  lastStatus: string;
+  lastOutput: string;
+  isRunning?: boolean;
+}
+
+export type LayoutMode = "engineering" | "knowledge";
+
 export interface SearchFileGroup {
   path: string;
   relPath: string;
@@ -147,5 +195,5 @@ export interface ContextChip {
   content: string;
 }
 
-export type ActivityView = "explorer" | "search" | "git" | "plugins" | "conversations" | "settings";
+export type ActivityView = "explorer" | "search" | "git" | "plugins" | "conversations" | "automations" | "settings";
 export type BridgeConnState = "connected" | "connecting" | "disconnected";

@@ -2,8 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityBar } from "./components/ActivityBar";
 import { AgentManagerView } from "./components/AgentManagerView";
 import { AgentPanel } from "./components/AgentPanel";
+import { AutomationsPanel } from "./components/AutomationsPanel";
 import { CodeEditorPane } from "./components/CodeEditorPane";
-import { CommandPalette } from "./components/CommandPalette";
+import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
 import { ExplorerPanel } from "./components/ExplorerPanel";
 import { GitPanel } from "./components/GitPanel";
 import { PluginsMcpPanel } from "./components/PluginsMcpPanel";
@@ -36,6 +37,7 @@ import type {
   EditorTab,
   GitStatus,
   ImageAttachment,
+  LayoutMode,
   OrchestratorConfig,
   PermissionRequest,
   SlashCommand,
@@ -61,11 +63,22 @@ export const App: React.FC = () => {
   const [rightOpen, setRightOpen] = useState(() => !isMobileWidth());
   const [termOpen, setTermOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteMode, setPaletteMode] = useState<"files" | "commands">("files");
+  const [paletteMode, setPaletteMode] = useState<PaletteMode>("files");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("bridge");
   const [themeId, setThemeId] = useState<string>(getSavedThemeId);
   const activeTheme = getThemeById(themeId);
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
+    localStorage.getItem("agy_ide_layout") === "knowledge" ? "knowledge" : "engineering"
+  );
+  const [extraFolders, setExtraFolders] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("agy_ide_extra_folders") || "[]"); } catch { return []; }
+  });
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("agy_ide_pinned_convs") || "[]"); } catch { return []; }
+  });
+  const [externalQuote, setExternalQuote] = useState<{ text: string; nonce: number } | null>(null);
+  const [voiceTriggerNonce, setVoiceTriggerNonce] = useState(0);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [goToLineOpen, setGoToLineOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -220,6 +233,14 @@ export const App: React.FC = () => {
         if (type === "changed_files_update") {
           setChangedFiles((ev.files as ChangedFile[]) || []);
           setExplorerTick((t) => t + 1);
+          return;
+        }
+        if (type === "automation_finished") {
+          const a = (ev.automation || {}) as { name?: string; lastStatus?: string; lastOutput?: string };
+          window.AndroidBridge?.showNotification?.(
+            `Automation: ${a.name || "Done"} (${a.lastStatus || "ok"})`,
+            String(a.lastOutput || "Finished.").slice(0, 200)
+          );
           return;
         }
         if (type === "permission_request") {
@@ -436,6 +457,26 @@ export const App: React.FC = () => {
     setManagerMode(false);
   }, [workspace]);
 
+  const openBranchDiff = useCallback(async (baseBranch: string, relPath: string) => {
+    const res = await bridgeApi.gitBranchFileDiff(workspace, baseBranch, relPath);
+    const id = `diff:branch:${res.absPath}:${baseBranch}`;
+    const tab: EditorTab = {
+      id,
+      path: res.absPath,
+      name: `${basename(res.path)} (${baseBranch})`,
+      content: "",
+      savedContent: "",
+      dirty: false,
+      isDiff: true,
+      diffSource: "git",
+      diffOriginal: res.original,
+      diffModified: res.modified,
+    };
+    setTabs((prev) => [...prev.filter((t) => t.id !== id), tab]);
+    setActiveTabId(id);
+    setManagerMode(false);
+  }, [workspace]);
+
   const openChangedDiff = useCallback((cf: ChangedFile) => {
     const id = `diff:agent:${cf.path}`;
     const tab: EditorTab = {
@@ -525,6 +566,24 @@ export const App: React.FC = () => {
         case "Ctrl+P":
           setPaletteMode("files");
           setPaletteOpen(true);
+          break;
+        case "Ctrl+K":
+          setPaletteMode("conversations");
+          setPaletteOpen(true);
+          break;
+        case "Ctrl+Shift+K":
+          if (permissions.length > 0) {
+            const p = permissions[0];
+            const allow = p.options.find((o) => /allow|approve|once/i.test(o.optionId || o.name || ""));
+            acpRef.current?.request("permission/reply", { requestId: p.requestId, optionId: allow?.optionId || "allow_once" }).catch(() => {});
+          }
+          break;
+        case "Ctrl+M":
+          setRightOpen(true);
+          setVoiceTriggerNonce((n) => n + 1);
+          break;
+        case "Ctrl+J":
+          setTermOpen((v) => !v);
           break;
         case "Ctrl+Shift+F":
           setManagerMode(false);
@@ -617,6 +676,17 @@ export const App: React.FC = () => {
     };
     window.addEventListener("keydown", onKeyDown);
     window.__agyDispatchShortcut = dispatchShortcut;
+    window.__agyOnDeepLinkPrompt = (prompt: string) => {
+      if (prompt) {
+        setRightOpen(true);
+        setExternalQuote({ text: prompt, nonce: Date.now() });
+      }
+    };
+    const initialDeepLink = window.AndroidBridge?.consumeDeepLinkPrompt?.();
+    if (initialDeepLink) {
+      setRightOpen(true);
+      setExternalQuote({ text: initialDeepLink, nonce: Date.now() });
+    }
     window.__agyOnTermuxResult = (payload: string) => {
       if (payload === "resume") {
         acpRef.current?.connect();
@@ -700,7 +770,14 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleRestoreCheckpoint = async (checkpointId: string) => {
+  const handleRestoreCheckpoint = async (checkpointId: string, chatOnly: boolean) => {
+    if (chatOnly) {
+      setMessages((prev) => {
+        const idx = prev.findIndex((m) => m.checkpointId === checkpointId);
+        return idx >= 0 ? prev.slice(0, idx) : prev;
+      });
+      return;
+    }
     if (!window.confirm("Restore checkpoint and revert file edits made from this turn onward?")) return;
     try {
       const res = await bridgeApi.restoreCheckpoint(checkpointId);
@@ -812,6 +889,8 @@ export const App: React.FC = () => {
         setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, collapsed: !m.collapsed } : m)))
       }
       onRestoreCheckpoint={handleRestoreCheckpoint}
+      externalQuote={externalQuote}
+      voiceTriggerNonce={voiceTriggerNonce}
     />
   );
 
@@ -868,6 +947,14 @@ export const App: React.FC = () => {
           connected={connected}
           changedFiles={changedFiles}
           conversations={conversations}
+          pinnedIds={pinnedIds}
+          onTogglePin={(id) => {
+            setPinnedIds((prev) => {
+              const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+              localStorage.setItem("agy_ide_pinned_convs", JSON.stringify(next));
+              return next;
+            });
+          }}
           onRefreshConversations={refreshConversations}
           onNewConversation={() => startNewSession(workspace)}
           onOpenConversation={openConversation}
@@ -910,8 +997,25 @@ export const App: React.FC = () => {
               {leftView === "explorer" && (
                 <ExplorerPanel
                   workspace={workspace}
+                  extraFolders={extraFolders}
                   activeFile={tabs.find((t) => t.id === activeTabId)?.path || null}
                   onOpenFile={openFile}
+                  onAddFolder={() => {
+                    const p = window.prompt("Add folder path to workspace:", workspace);
+                    if (!p?.trim()) return;
+                    setExtraFolders((prev) => {
+                      const next = prev.includes(p.trim()) ? prev : [...prev, p.trim()];
+                      localStorage.setItem("agy_ide_extra_folders", JSON.stringify(next));
+                      return next;
+                    });
+                  }}
+                  onRemoveFolder={(p) => {
+                    setExtraFolders((prev) => {
+                      const next = prev.filter((x) => x !== p);
+                      localStorage.setItem("agy_ide_extra_folders", JSON.stringify(next));
+                      return next;
+                    });
+                  }}
                   refreshTick={explorerTick}
                   connected={connected}
                 />
@@ -940,9 +1044,19 @@ export const App: React.FC = () => {
                   connected={connected}
                   onStatusChange={setGitStatus}
                   onOpenDiff={openGitDiff}
+                  onOpenBranchDiff={openBranchDiff}
+                  onSwitchWorkspace={(p) => {
+                    setWorkspace(p);
+                    saveWorkspace(p);
+                    setSessionId(null);
+                    setExplorerTick((t) => t + 1);
+                  }}
                 />
               )}
-              {leftView === "plugins" && <PluginsMcpPanel connected={connected} />}
+              {leftView === "plugins" && <PluginsMcpPanel workspace={workspace} connected={connected} onOpenFile={openFile} />}
+              {leftView === "automations" && (
+                <AutomationsPanel workspace={workspace} connected={connected} defaultModel={currentModelId || "gemini-4-hydrogen-medium"} />
+              )}
               {leftView === "conversations" && (
                 <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
                   <div className="panel-header">
@@ -1086,6 +1200,13 @@ export const App: React.FC = () => {
               onDismissDiskChange={(id) =>
                 setTabs((prev) => prev.map((t) => (t.id === id ? { ...t, diskChanged: false } : t)))
               }
+              onDiffComment={(filePath, lineNum, lineText, comment) => {
+                setRightOpen(true);
+                setExternalQuote({
+                  text: `Re: ${basename(filePath)}:${lineNum}\n> ${lineText}\n${comment}`,
+                  nonce: Date.now(),
+                });
+              }}
               jumpTarget={jumpTarget}
             />
 
@@ -1165,8 +1286,10 @@ export const App: React.FC = () => {
         mode={paletteMode}
         workspace={workspace}
         connected={connected}
+        onChangeMode={setPaletteMode}
         onClose={() => setPaletteOpen(false)}
         onOpenFile={openFile}
+        onOpenConversation={openConversation}
         onRunCommand={dispatchShortcut}
       />
 
@@ -1175,10 +1298,17 @@ export const App: React.FC = () => {
         initialTab={settingsTab}
         connState={connState}
         themeId={themeId}
+        layoutMode={layoutMode}
         fontSize={fontSize}
         wordWrap={wordWrap}
         showTouchBar={showTouchBar}
         onChangeTheme={setThemeId}
+        onChangeLayoutMode={(mode) => {
+          setLayoutMode(mode);
+          localStorage.setItem("agy_ide_layout", mode);
+          if (mode === "knowledge") setManagerMode(true);
+          else setManagerMode(false);
+        }}
         onChangeFontSize={setFontSize}
         onChangeWordWrap={setWordWrap}
         onChangeShowTouchBar={setShowTouchBar}

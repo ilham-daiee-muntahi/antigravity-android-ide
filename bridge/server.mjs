@@ -8,10 +8,13 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { AcpBridge } from "./acp.mjs";
 import {
+  generateCommitMessage,
   getOrchestratorConfig,
+  getSecuritySettings,
   getUsage,
   listArtifacts,
   listConversations,
+  listCustomizations,
   listMcpServers,
   listModels,
   listPlugins,
@@ -20,22 +23,32 @@ import {
   readArtifact,
   readConversationTranscript,
   readSettings,
+  remoteControl,
   runInlineEdit,
+  saveSecuritySettings,
+  searchConversationsFullText,
   setOrchestratorConfig,
   writeSettings,
 } from "./agy_cli.mjs";
+import { createAutomationManager } from "./automations.mjs";
 import { runProblemsCheck } from "./problems.mjs";
 import { replaceInWorkspace, searchWorkspace } from "./search.mjs";
 import {
   getGitBranches,
   getGitDiff,
   getGitStatus,
+  gitAmend,
+  gitBranchDiff,
+  gitBranchFileDiff,
   gitCheckout,
   gitCommit,
   gitDiscard,
   gitPullPush,
   gitStage,
   gitUnstage,
+  gitWorktreeAdd,
+  gitWorktreeList,
+  gitWorktreeRemove,
 } from "./git.mjs";
 import { upgradeToWebSocket } from "./ws.mjs";
 
@@ -87,6 +100,8 @@ function broadcastAcp(event) {
 }
 
 const acp = new AcpBridge(broadcastAcp);
+const automations = createAutomationManager(broadcastAcp);
+automations.startTicker();
 
 function setCors(req, res) {
   const origin = req.headers.origin || "";
@@ -341,6 +356,44 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, await gitPullPush(body.cwd, body.action));
   }
 
+  if (pathname === "/api/git/amend" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await gitAmend(body.cwd, body.message || ""));
+  }
+
+  if (pathname === "/api/git/generate-commit" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await generateCommitMessage(body.cwd));
+  }
+
+  if (pathname === "/api/git/branch-diff" && method === "GET") {
+    const cwd = urlObj.searchParams.get("cwd") || "/storage/emulated/0/Code/projects";
+    const base = urlObj.searchParams.get("base") || "";
+    return sendJson(res, 200, await gitBranchDiff(cwd, base));
+  }
+
+  if (pathname === "/api/git/branch-file-diff" && method === "GET") {
+    const cwd = urlObj.searchParams.get("cwd") || "/storage/emulated/0/Code/projects";
+    const base = urlObj.searchParams.get("base") || "";
+    const filePath = urlObj.searchParams.get("path") || "";
+    return sendJson(res, 200, await gitBranchFileDiff(cwd, base, filePath));
+  }
+
+  if (pathname === "/api/git/worktrees" && method === "GET") {
+    const cwd = urlObj.searchParams.get("cwd") || "/storage/emulated/0/Code/projects";
+    return sendJson(res, 200, await gitWorktreeList(cwd));
+  }
+
+  if (pathname === "/api/git/worktrees/add" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await gitWorktreeAdd(body.cwd, body.branch, body.baseBranch || ""));
+  }
+
+  if (pathname === "/api/git/worktrees/remove" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await gitWorktreeRemove(body.cwd, body.path, Boolean(body.force)));
+  }
+
   // --- Agent Changed Files Review API ---
   if (pathname === "/api/changes" && method === "GET") {
     return sendJson(res, 200, { files: acp.listChangedFiles() });
@@ -370,6 +423,59 @@ async function handleApi(req, res, urlObj) {
     const convId = urlObj.searchParams.get("id") || "";
     const maxItems = Math.min(300, Math.max(20, Number(urlObj.searchParams.get("max") || 120)));
     return sendJson(res, 200, await readConversationTranscript(convId, maxItems));
+  }
+
+  if (pathname === "/api/agy/conversations/search" && method === "GET") {
+    const q = urlObj.searchParams.get("q") || "";
+    return sendJson(res, 200, await searchConversationsFullText(q, 40));
+  }
+
+  if (pathname === "/api/agy/security" && method === "GET") {
+    return sendJson(res, 200, await getSecuritySettings());
+  }
+
+  if (pathname === "/api/agy/security" && method === "PUT") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await saveSecuritySettings(body));
+  }
+
+  if (pathname === "/api/agy/customizations" && method === "GET") {
+    const ws = urlObj.searchParams.get("workspace") || "";
+    return sendJson(res, 200, await listCustomizations(ws));
+  }
+
+  if (pathname === "/api/agy/remote-control" && method === "GET") {
+    return sendJson(res, 200, await remoteControl("status"));
+  }
+
+  if (pathname === "/api/agy/remote-control" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await remoteControl(body.action || "status"));
+  }
+
+  // --- Automations ---
+  if (pathname === "/api/automations" && method === "GET") {
+    return sendJson(res, 200, { items: await automations.list() });
+  }
+
+  if (pathname === "/api/automations" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await automations.create(body));
+  }
+
+  if (pathname === "/api/automations" && method === "PUT") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await automations.update(body.id, body));
+  }
+
+  if (pathname === "/api/automations" && method === "DELETE") {
+    const id = urlObj.searchParams.get("id") || "";
+    return sendJson(res, 200, await automations.remove(id));
+  }
+
+  if (pathname === "/api/automations/run" && method === "POST") {
+    const body = await readBody(req);
+    return sendJson(res, 200, await automations.runNow(body.id));
   }
 
   // --- Global Search & Replace ---
@@ -665,6 +771,7 @@ server.on("upgrade", (req, socket, head) => {
 });
 
 function cleanup() {
+  automations.stopTicker();
   acp.dispose();
   try {
     fs.unlinkSync(PID_FILE);

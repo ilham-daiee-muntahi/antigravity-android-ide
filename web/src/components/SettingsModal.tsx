@@ -1,20 +1,22 @@
 import React, { useEffect, useState } from "react";
-import { Check, Palette, RefreshCw, Save, Search, Terminal, X } from "lucide-react";
+import { Check, Palette, Plus, RefreshCw, Save, Search, Shield, Terminal, Trash2, X } from "lucide-react";
 import { bridgeApi, getBridgeConfig, saveBridgeConfig } from "../lib/bridge";
 import { IDE_THEMES } from "../lib/themes";
-import type { BridgeConnState } from "../types";
+import type { BridgeConnState, LayoutMode, SecuritySettings } from "../types";
 
-export type SettingsTab = "bridge" | "themes" | "editor" | "cli" | "usage";
+export type SettingsTab = "bridge" | "security" | "themes" | "editor" | "cli" | "usage";
 
 interface Props {
   open: boolean;
   initialTab?: SettingsTab;
   connState: BridgeConnState;
   themeId: string;
+  layoutMode: LayoutMode;
   fontSize: number;
   wordWrap: boolean;
   showTouchBar: boolean;
   onChangeTheme: (id: string) => void;
+  onChangeLayoutMode: (mode: LayoutMode) => void;
   onChangeFontSize: (n: number) => void;
   onChangeWordWrap: (v: boolean) => void;
   onChangeShowTouchBar: (v: boolean) => void;
@@ -27,10 +29,12 @@ export const SettingsModal: React.FC<Props> = ({
   initialTab = "bridge",
   connState,
   themeId,
+  layoutMode,
   fontSize,
   wordWrap,
   showTouchBar,
   onChangeTheme,
+  onChangeLayoutMode,
   onChangeFontSize,
   onChangeWordWrap,
   onChangeShowTouchBar,
@@ -45,6 +49,16 @@ export const SettingsModal: React.FC<Props> = ({
   const [settingsRaw, setSettingsRaw] = useState("");
   const [settingsPath, setSettingsPath] = useState("");
   const [usageRaw, setUsageRaw] = useState("");
+  const [sec, setSec] = useState<SecuritySettings>({
+    enableTerminalSandbox: false,
+    allowNonWorkspaceAccess: false,
+    allow: [],
+    deny: [],
+    hooks: {},
+  });
+  const [newAllow, setNewAllow] = useState("");
+  const [newDeny, setNewDeny] = useState("");
+  const [rcOut, setRcOut] = useState("");
   const [note, setNote] = useState("");
 
   useEffect(() => {
@@ -60,6 +74,8 @@ export const SettingsModal: React.FC<Props> = ({
         setSettingsPath(s.path);
       }).catch(() => {});
       bridgeApi.agyUsage().then((u) => setUsageRaw(u.raw)).catch(() => {});
+      bridgeApi.agySecurity().then((s) => setSec(s)).catch(() => {});
+      bridgeApi.agyRemoteControl().then((r) => setRcOut(r.output)).catch(() => {});
     }
   }, [open, connState, initialTab]);
 
@@ -84,10 +100,21 @@ export const SettingsModal: React.FC<Props> = ({
         </div>
 
         <div style={{ display: "flex", gap: 4, padding: "6px 10px", borderBottom: "1px solid var(--border)", overflowX: "auto" }}>
-          {(["bridge", "themes", "editor", "cli", "usage"] as const).map((t) => (
+          {(["bridge", "security", "themes", "editor", "cli", "usage"] as const).map((t) => (
             <button key={t} className={`term-tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
               {t === "themes" && <Palette size={11} />}
-              {t === "bridge" ? "Bridge" : t === "themes" ? "Themes" : t === "editor" ? "Editor" : t === "cli" ? "CLI JSON" : "Quota"}
+              {t === "security" && <Shield size={11} />}
+              {t === "bridge"
+                ? "Bridge"
+                : t === "security"
+                  ? "Security"
+                  : t === "themes"
+                    ? "Themes"
+                    : t === "editor"
+                      ? "Editor"
+                      : t === "cli"
+                        ? "CLI JSON"
+                        : "Quota"}
             </button>
           ))}
         </div>
@@ -144,6 +171,125 @@ export const SettingsModal: React.FC<Props> = ({
                 )}
               </div>
               {note && <div style={{ fontSize: 11.5, color: "var(--amber)" }}>{note}</div>}
+            </>
+          )}
+
+          {tab === "security" && (
+            <>
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-dim)" }}>Interface Layout</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className={`btn ${layoutMode === "engineering" ? "btn-primary" : ""}`}
+                  style={{ flex: 1 }}
+                  onClick={() => onChangeLayoutMode("engineering")}
+                >
+                  Software Engineering
+                </button>
+                <button
+                  className={`btn ${layoutMode === "knowledge" ? "btn-primary" : ""}`}
+                  style={{ flex: 1 }}
+                  onClick={() => onChangeLayoutMode("knowledge")}
+                >
+                  Knowledge Work
+                </button>
+              </div>
+
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={sec.enableTerminalSandbox}
+                  onChange={async (e) => {
+                    const updated = await bridgeApi.agySaveSecurity({ enableTerminalSandbox: e.target.checked });
+                    setSec(updated);
+                  }}
+                />
+                Enable Terminal Sandbox
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+                <input
+                  type="checkbox"
+                  checked={sec.allowNonWorkspaceAccess}
+                  onChange={async (e) => {
+                    const updated = await bridgeApi.agySaveSecurity({ allowNonWorkspaceAccess: e.target.checked });
+                    setSec(updated);
+                  }}
+                />
+                Allow Non-Workspace File Access
+              </label>
+
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--green)" }}>Allow Rules ({sec.allow.length})</div>
+              <div style={{ display: "flex", gap: 4 }}>
+                <input className="input" placeholder="e.g. command(git)" value={newAllow} onChange={(e) => setNewAllow(e.target.value)} />
+                <button
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    if (!newAllow.trim()) return;
+                    const updated = await bridgeApi.agySaveSecurity({ allow: [...sec.allow, newAllow.trim()] });
+                    setSec(updated);
+                    setNewAllow("");
+                  }}
+                >
+                  <Plus size={12} />
+                </button>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 3, maxHeight: 110, overflowY: "auto" }}>
+                {sec.allow.map((rule, i) => (
+                  <div key={`${rule}-${i}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, fontFamily: "var(--font-mono)", background: "var(--bg-chrome)", padding: "3px 7px", borderRadius: 5 }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{rule}</span>
+                    <button
+                      onClick={async () => {
+                        const updated = await bridgeApi.agySaveSecurity({ allow: sec.allow.filter((_, idx) => idx !== i) });
+                        setSec(updated);
+                      }}
+                    >
+                      <Trash2 size={11} color="var(--red)" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--red)" }}>Deny Rules ({sec.deny.length})</div>
+              <div style={{ display: "flex", gap: 4 }}>
+                <input className="input" placeholder="e.g. command(rm -rf)" value={newDeny} onChange={(e) => setNewDeny(e.target.value)} />
+                <button
+                  className="btn btn-danger"
+                  onClick={async () => {
+                    if (!newDeny.trim()) return;
+                    const updated = await bridgeApi.agySaveSecurity({ deny: [...sec.deny, newDeny.trim()] });
+                    setSec(updated);
+                    setNewDeny("");
+                  }}
+                >
+                  <Plus size={12} />
+                </button>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 3, maxHeight: 80, overflowY: "auto" }}>
+                {sec.deny.map((rule, i) => (
+                  <div key={`${rule}-${i}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11, fontFamily: "var(--font-mono)", background: "var(--bg-chrome)", padding: "3px 7px", borderRadius: 5 }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{rule}</span>
+                    <button
+                      onClick={async () => {
+                        const updated = await bridgeApi.agySaveSecurity({ deny: sec.deny.filter((_, idx) => idx !== i) });
+                        setSec(updated);
+                      }}
+                    >
+                      <Trash2 size={11} color="var(--red)" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-dim)" }}>Remote Control (agy remote-control)</div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button className="btn" onClick={async () => setRcOut((await bridgeApi.agyRemoteControl("status")).output)}>Status</button>
+                <button className="btn btn-success" onClick={async () => setRcOut((await bridgeApi.agyRemoteControl("start")).output)}>Start</button>
+                <button className="btn btn-danger" onClick={async () => setRcOut((await bridgeApi.agyRemoteControl("stop")).output)}>Stop</button>
+              </div>
+              {rcOut && (
+                <pre style={{ fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--text-dim)", background: "var(--bg-code)", padding: 6, borderRadius: 6, whiteSpace: "pre-wrap" }}>
+                  {rcOut}
+                </pre>
+              )}
             </>
           )}
 
