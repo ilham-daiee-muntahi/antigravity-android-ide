@@ -1,14 +1,20 @@
 import React, { useEffect, useState } from "react";
-import { RefreshCw, Save, Terminal, X } from "lucide-react";
+import { Check, Palette, RefreshCw, Save, Search, Terminal, X } from "lucide-react";
 import { bridgeApi, getBridgeConfig, saveBridgeConfig } from "../lib/bridge";
+import { IDE_THEMES } from "../lib/themes";
 import type { BridgeConnState } from "../types";
+
+export type SettingsTab = "bridge" | "themes" | "editor" | "cli" | "usage";
 
 interface Props {
   open: boolean;
+  initialTab?: SettingsTab;
   connState: BridgeConnState;
+  themeId: string;
   fontSize: number;
   wordWrap: boolean;
   showTouchBar: boolean;
+  onChangeTheme: (id: string) => void;
   onChangeFontSize: (n: number) => void;
   onChangeWordWrap: (v: boolean) => void;
   onChangeShowTouchBar: (v: boolean) => void;
@@ -18,17 +24,22 @@ interface Props {
 
 export const SettingsModal: React.FC<Props> = ({
   open,
+  initialTab = "bridge",
   connState,
+  themeId,
   fontSize,
   wordWrap,
   showTouchBar,
+  onChangeTheme,
   onChangeFontSize,
   onChangeWordWrap,
   onChangeShowTouchBar,
   onReconnect,
   onClose,
 }) => {
-  const [tab, setTab] = useState<"bridge" | "editor" | "cli" | "usage">("bridge");
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [themeQuery, setThemeQuery] = useState("");
+  const [themeFilter, setThemeFilter] = useState<"all" | "dark" | "light">("all");
   const [port, setPort] = useState(4490);
   const [token, setToken] = useState("");
   const [settingsRaw, setSettingsRaw] = useState("");
@@ -38,6 +49,7 @@ export const SettingsModal: React.FC<Props> = ({
 
   useEffect(() => {
     if (!open) return;
+    setTab(initialTab);
     const cfg = getBridgeConfig();
     setPort(cfg.port);
     setToken(cfg.token);
@@ -49,9 +61,15 @@ export const SettingsModal: React.FC<Props> = ({
       }).catch(() => {});
       bridgeApi.agyUsage().then((u) => setUsageRaw(u.raw)).catch(() => {});
     }
-  }, [open, connState]);
+  }, [open, connState, initialTab]);
 
   if (!open) return null;
+
+  const filteredThemes = IDE_THEMES.filter((t) => {
+    if (themeFilter !== "all" && t.kind !== themeFilter) return false;
+    const q = themeQuery.trim().toLowerCase();
+    return !q || t.name.toLowerCase().includes(q) || t.author.toLowerCase().includes(q);
+  });
 
   const android = window.AndroidBridge;
 
@@ -65,10 +83,11 @@ export const SettingsModal: React.FC<Props> = ({
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: 4, padding: "6px 10px", borderBottom: "1px solid var(--border)" }}>
-          {(["bridge", "editor", "cli", "usage"] as const).map((t) => (
+        <div style={{ display: "flex", gap: 4, padding: "6px 10px", borderBottom: "1px solid var(--border)", overflowX: "auto" }}>
+          {(["bridge", "themes", "editor", "cli", "usage"] as const).map((t) => (
             <button key={t} className={`term-tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
-              {t === "bridge" ? "Termux Bridge" : t === "editor" ? "Editor" : t === "cli" ? "CLI JSON" : "Quota & Usage"}
+              {t === "themes" && <Palette size={11} />}
+              {t === "bridge" ? "Bridge" : t === "themes" ? "Themes" : t === "editor" ? "Editor" : t === "cli" ? "CLI JSON" : "Quota"}
             </button>
           ))}
         </div>
@@ -125,6 +144,61 @@ export const SettingsModal: React.FC<Props> = ({
                 )}
               </div>
               {note && <div style={{ fontSize: 11.5, color: "var(--amber)" }}>{note}</div>}
+            </>
+          )}
+
+          {tab === "themes" && (
+            <>
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flex: 1, minWidth: 140, background: "var(--bg-chrome)", border: "1px solid var(--border)", borderRadius: 6, padding: "4px 8px" }}>
+                  <Search size={12} color="var(--text-muted)" />
+                  <input
+                    style={{ background: "transparent", border: "none", width: "100%", fontSize: 12, color: "var(--text)" }}
+                    placeholder="Filter 20 VS Code themes..."
+                    value={themeQuery}
+                    onChange={(e) => setThemeQuery(e.target.value)}
+                  />
+                </div>
+                <div style={{ display: "flex", gap: 3 }}>
+                  {(["all", "dark", "light"] as const).map((k) => (
+                    <button
+                      key={k}
+                      className={`term-tab ${themeFilter === k ? "active" : ""}`}
+                      onClick={() => setThemeFilter(k)}
+                      style={{ textTransform: "capitalize" }}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="theme-grid">
+                {filteredThemes.map((th) => {
+                  const active = th.id === themeId;
+                  return (
+                    <button
+                      key={th.id}
+                      type="button"
+                      className={`theme-card ${active ? "active" : ""}`}
+                      onClick={() => onChangeTheme(th.id)}
+                    >
+                      <div className="theme-card-head">
+                        <span className="theme-card-name">{th.name}</span>
+                        {active ? <Check size={12} color="var(--accent)" /> : <span className="theme-card-kind">{th.kind}</span>}
+                      </div>
+                      <div className="theme-swatches">
+                        <span className="theme-dot" style={{ background: th.bgEditor }} />
+                        <span className="theme-dot" style={{ background: th.bgPanel }} />
+                        <span className="theme-dot" style={{ background: th.accent }} />
+                        <span className="theme-dot" style={{ background: th.keyword }} />
+                        <span className="theme-dot" style={{ background: th.string }} />
+                      </div>
+                      <div style={{ fontSize: 10, color: "var(--text-muted)" }}>{th.author}</div>
+                    </button>
+                  );
+                })}
+              </div>
             </>
           )}
 

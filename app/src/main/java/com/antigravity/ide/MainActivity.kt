@@ -29,6 +29,7 @@ import androidx.webkit.WebViewAssetLoader
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var rootLayout: FrameLayout
     private lateinit var termuxLauncher: TermuxBridgeLauncher
     private val prefs by lazy { getSharedPreferences("agy_ide_prefs", Context.MODE_PRIVATE) }
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -142,7 +143,7 @@ class MainActivity : AppCompatActivity() {
             addJavascriptInterface(JsBridge(), "AndroidBridge")
         }
 
-        val root = FrameLayout(this).apply {
+        rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#111114"))
             addView(
                 webView,
@@ -152,7 +153,7 @@ class MainActivity : AppCompatActivity() {
                 ),
             )
         }
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, windowInsets ->
             val insets = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars()
                     or WindowInsetsCompat.Type.displayCutout()
@@ -161,12 +162,12 @@ class MainActivity : AppCompatActivity() {
             view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
             WindowInsetsCompat.CONSUMED
         }
-        WindowCompat.getInsetsController(window, root).apply {
+        WindowCompat.getInsetsController(window, rootLayout).apply {
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
 
-        setContentView(root)
+        setContentView(rootLayout)
         webView.loadUrl("http://localhost/assets/www/index.html")
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -298,6 +299,27 @@ class MainActivity : AppCompatActivity() {
                 true
             } catch (_: Exception) {
                 false
+            }
+        }
+
+        @JavascriptInterface
+        fun setSystemBarTheme(hexColor: String, isLight: Boolean) {
+            runOnUiThread {
+                try {
+                    val color = Color.parseColor(hexColor)
+                    window.statusBarColor = color
+                    window.navigationBarColor = color
+                    if (::rootLayout.isInitialized) {
+                        rootLayout.setBackgroundColor(color)
+                        WindowCompat.getInsetsController(window, rootLayout).apply {
+                            isAppearanceLightStatusBars = isLight
+                            isAppearanceLightNavigationBars = isLight
+                        }
+                    }
+                    if (::webView.isInitialized) {
+                        webView.setBackgroundColor(color)
+                    }
+                } catch (_: Exception) {}
             }
         }
     }

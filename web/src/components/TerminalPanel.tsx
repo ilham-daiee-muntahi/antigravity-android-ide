@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { Activity, AlertTriangle, Plus, Play, Sparkles, TerminalSquare, X } from "lucide-react";
 import { bridgeApi, wsBaseUrl } from "../lib/bridge";
+import type { IdeTheme } from "../lib/themes";
 import type { DiagnosticItem } from "../types";
 
 interface TermSession {
@@ -15,6 +16,7 @@ interface TermSession {
 interface Props {
   workspace: string;
   connected: boolean;
+  theme: IdeTheme;
   onClose: () => void;
   onRegisterSender: (fn: (data: string) => void) => void;
   onJumpToProblem: (filePath: string, line: number, col: number) => void;
@@ -27,10 +29,12 @@ const SinglePtyTerminal: React.FC<{
   workspace: string;
   connected: boolean;
   active: boolean;
+  theme: IdeTheme;
   onRegisterSender?: (fn: (data: string) => void) => void;
-}> = ({ mode, workspace, connected, active, onRegisterSender }) => {
+}> = ({ mode, workspace, connected, active, theme, onRegisterSender }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const termRef = useRef<Terminal | null>(null);
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -39,12 +43,13 @@ const SinglePtyTerminal: React.FC<{
       fontFamily: "JetBrains Mono, Fira Code, ui-monospace, monospace",
       fontSize: 12,
       theme: {
-        background: "#0e0e11",
-        foreground: "#e4e4e7",
-        cursor: "#4f8cff",
-        selectionBackground: "rgba(79, 140, 255, 0.3)",
+        background: theme.termBg,
+        foreground: theme.termFg,
+        cursor: theme.termCursor,
+        selectionBackground: theme.termSelection,
       },
     });
+    termRef.current = term;
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(hostRef.current);
@@ -102,9 +107,21 @@ const SinglePtyTerminal: React.FC<{
       ro.disconnect();
       ws?.close();
       wsRef.current = null;
+      termRef.current = null;
       term.dispose();
     };
   }, [mode, workspace, connected]);
+
+  useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.theme = {
+        background: theme.termBg,
+        foreground: theme.termFg,
+        cursor: theme.termCursor,
+        selectionBackground: theme.termSelection,
+      };
+    }
+  }, [theme.id]);
 
   useEffect(() => {
     if (active && onRegisterSender) {
@@ -132,6 +149,7 @@ const SinglePtyTerminal: React.FC<{
 export const TerminalPanel: React.FC<Props> = ({
   workspace,
   connected,
+  theme,
   onClose,
   onRegisterSender,
   onJumpToProblem,
@@ -243,6 +261,7 @@ export const TerminalPanel: React.FC<Props> = ({
             workspace={workspace}
             connected={connected}
             active={activeId === s.id}
+            theme={theme}
             onRegisterSender={activeId === s.id ? onRegisterSender : undefined}
           />
         ))}

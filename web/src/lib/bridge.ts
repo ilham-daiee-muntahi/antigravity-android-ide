@@ -27,6 +27,7 @@ export interface AndroidBridgeInterface {
   hasTermuxPermission(): boolean;
   requestTermuxPermission(): void;
   startVoiceInput(): boolean;
+  setSystemBarTheme?(hexColor: string, isLight: boolean): void;
 }
 
 declare global {

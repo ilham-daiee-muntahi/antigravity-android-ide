@@ -20,6 +20,7 @@ export const SHORTCUT_LIST: ShortcutDef[] = [
   { combo: "Ctrl+S", label: "Ctrl+S", description: "Save Active File", category: "Editor" },
   { combo: "Ctrl+W", label: "Ctrl+W", description: "Close Active Tab", category: "Editor" },
   { combo: "Ctrl+,", label: "Ctrl+,", description: "Open Settings", category: "General" },
+  { combo: "Theme", label: "Theme", description: "Preferences: Color Theme", category: "Preferences" },
   { combo: "Esc", label: "Esc", description: "Close Overlay / Cancel", category: "General" },
 ];
 

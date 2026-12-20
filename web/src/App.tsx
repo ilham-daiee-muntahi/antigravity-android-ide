@@ -9,7 +9,7 @@ import { GitPanel } from "./components/GitPanel";
 import { PluginsMcpPanel } from "./components/PluginsMcpPanel";
 import { GoToLineModal, SymbolOutlineModal } from "./components/QuickModals";
 import { SearchPanel } from "./components/SearchPanel";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { TerminalPanel } from "./components/TerminalPanel";
 import { TitleBar } from "./components/TitleBar";
 import { TouchShortcutBar } from "./components/TouchShortcutBar";
@@ -22,6 +22,7 @@ import {
   type SessionStatePayload,
 } from "./lib/bridge";
 import { eventToCombo } from "./lib/shortcuts";
+import { applyThemeToDocument, getSavedThemeId, getThemeById, saveThemeId } from "./lib/themes";
 import type {
   ActivityView,
   AgentMessageItem,
@@ -62,6 +63,9 @@ export const App: React.FC = () => {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<"files" | "commands">("files");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("bridge");
+  const [themeId, setThemeId] = useState<string>(getSavedThemeId);
+  const activeTheme = getThemeById(themeId);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [goToLineOpen, setGoToLineOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
@@ -163,6 +167,12 @@ export const App: React.FC = () => {
     },
     [workspace]
   );
+
+  // Apply selected VS Code theme live
+  useEffect(() => {
+    applyThemeToDocument(activeTheme);
+    saveThemeId(activeTheme.id);
+  }, [activeTheme.id]);
 
   // Setup ACP WebSocket
   useEffect(() => {
@@ -537,6 +547,11 @@ export const App: React.FC = () => {
           setTermOpen((v) => !v);
           break;
         case "Ctrl+,":
+          setSettingsTab("bridge");
+          setSettingsOpen(true);
+          break;
+        case "Theme":
+          setSettingsTab("themes");
           setSettingsOpen(true);
           break;
         case "Ctrl+N":
@@ -982,6 +997,7 @@ export const App: React.FC = () => {
               workspace={workspace}
               fontSize={fontSize}
               wordWrap={wordWrap}
+              theme={activeTheme}
               inlineAiOpen={inlineAiOpen}
               currentModel={currentModelId || undefined}
               onSelectTab={setActiveTabId}
@@ -1077,6 +1093,7 @@ export const App: React.FC = () => {
               <TerminalPanel
                 workspace={workspace}
                 connected={connected}
+                theme={activeTheme}
                 onClose={() => setTermOpen(false)}
                 onRegisterSender={(fn) => {
                   termSenderRef.current = fn;
@@ -1155,10 +1172,13 @@ export const App: React.FC = () => {
 
       <SettingsModal
         open={settingsOpen}
+        initialTab={settingsTab}
         connState={connState}
+        themeId={themeId}
         fontSize={fontSize}
         wordWrap={wordWrap}
         showTouchBar={showTouchBar}
+        onChangeTheme={setThemeId}
         onChangeFontSize={setFontSize}
         onChangeWordWrap={setWordWrap}
         onChangeShowTouchBar={setShowTouchBar}

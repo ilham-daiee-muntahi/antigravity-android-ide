@@ -20,58 +20,63 @@ import { marked } from "marked";
 import { diffLines } from "diff";
 import { Check, Eye, FileCode2, RefreshCw, Save, Sparkles, X } from "lucide-react";
 import { bridgeApi } from "../lib/bridge";
+import type { IdeTheme } from "../lib/themes";
 import type { EditorTab } from "../types";
 
-const agyDarkTheme = EditorView.theme(
-  {
-    "&": {
-      backgroundColor: "#141418",
-      color: "#e4e4e7",
-      height: "100%",
+function buildCmTheme(t: IdeTheme) {
+  return EditorView.theme(
+    {
+      "&": {
+        backgroundColor: t.bgEditor,
+        color: t.text,
+        height: "100%",
+      },
+      ".cm-content": {
+        caretColor: t.accent,
+        padding: "8px 0",
+      },
+      ".cm-cursor, .cm-dropCursor": {
+        borderLeftColor: t.accent,
+        borderLeftWidth: "2px",
+      },
+      "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+        backgroundColor: t.selection,
+      },
+      ".cm-activeLine": {
+        backgroundColor: t.activeLine,
+      },
+      ".cm-gutters": {
+        backgroundColor: t.gutterBg,
+        color: t.gutterFg,
+        borderRight: `1px solid ${t.gutterBorder}`,
+      },
+      ".cm-activeLineGutter": {
+        backgroundColor: t.activeLine,
+        color: t.textDim,
+      },
+      ".cm-tooltip": {
+        backgroundColor: t.bgSurface,
+        border: `1px solid ${t.borderStrong}`,
+        color: t.text,
+      },
     },
-    ".cm-content": {
-      caretColor: "#4f8cff",
-      padding: "8px 0",
-    },
-    ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "#4f8cff",
-      borderLeftWidth: "2px",
-    },
-    "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
-      backgroundColor: "rgba(79, 140, 255, 0.28)",
-    },
-    ".cm-activeLine": {
-      backgroundColor: "rgba(255, 255, 255, 0.03)",
-    },
-    ".cm-gutters": {
-      backgroundColor: "#141418",
-      color: "#52525b",
-      borderRight: "1px solid #22222a",
-    },
-    ".cm-activeLineGutter": {
-      backgroundColor: "rgba(255, 255, 255, 0.04)",
-      color: "#a1a1aa",
-    },
-    ".cm-tooltip": {
-      backgroundColor: "#1f1f26",
-      border: "1px solid #343440",
-      color: "#e4e4e7",
-    },
-  },
-  { dark: true }
-);
+    { dark: t.kind === "dark" }
+  );
+}
 
-const agyHighlight = HighlightStyle.define([
-  { tag: tags.keyword, color: "#c084fc" },
-  { tag: [tags.name, tags.deleted, tags.character, tags.macroName], color: "#e4e4e7" },
-  { tag: [tags.function(tags.variableName), tags.labelName], color: "#60a5fa" },
-  { tag: [tags.color, tags.constant(tags.name), tags.standard(tags.name)], color: "#fbbf24" },
-  { tag: [tags.definition(tags.name), tags.separator], color: "#93c5fd" },
-  { tag: [tags.typeName, tags.className, tags.number, tags.changed, tags.annotation], color: "#34d399" },
-  { tag: [tags.string, tags.inserted], color: "#86efac" },
-  { tag: [tags.comment, tags.meta], color: "#6b7280", fontStyle: "italic" },
-  { tag: tags.operator, color: "#38bdf8" },
-]);
+function buildHighlight(t: IdeTheme) {
+  return HighlightStyle.define([
+    { tag: tags.keyword, color: t.keyword },
+    { tag: [tags.name, tags.deleted, tags.character, tags.macroName], color: t.variable },
+    { tag: [tags.function(tags.variableName), tags.labelName], color: t.fn },
+    { tag: [tags.color, tags.constant(tags.name), tags.standard(tags.name)], color: t.constant },
+    { tag: [tags.definition(tags.name), tags.separator], color: t.definition },
+    { tag: [tags.typeName, tags.className, tags.number, tags.changed, tags.annotation], color: t.type },
+    { tag: [tags.string, tags.inserted], color: t.string },
+    { tag: [tags.comment, tags.meta], color: t.comment, fontStyle: "italic" },
+    { tag: tags.operator, color: t.operator },
+  ]);
+}
 
 function langForFile(filePath: string) {
   const ext = filePath.split(".").pop()?.toLowerCase() || "";
@@ -96,6 +101,7 @@ interface Props {
   workspace: string;
   fontSize: number;
   wordWrap: boolean;
+  theme: IdeTheme;
   inlineAiOpen: boolean;
   currentModel?: string;
   onSelectTab: (id: string) => void;
@@ -119,6 +125,7 @@ export const CodeEditorPane: React.FC<Props> = ({
   workspace,
   fontSize,
   wordWrap,
+  theme,
   inlineAiOpen,
   currentModel,
   onSelectTab,
@@ -170,8 +177,8 @@ export const CodeEditorPane: React.FC<Props> = ({
     const extensions = [
       basicSetup,
       keymap.of([indentWithTab]),
-      agyDarkTheme,
-      syntaxHighlighting(agyHighlight),
+      buildCmTheme(theme),
+      syntaxHighlighting(buildHighlight(theme)),
       EditorView.theme({ "&": { fontSize: `${fontSize}px` } }),
       langForFile(activeTab.path),
       EditorView.updateListener.of((update) => {
@@ -195,7 +202,7 @@ export const CodeEditorPane: React.FC<Props> = ({
       view.destroy();
       viewRef.current = null;
     };
-  }, [activeTab?.id, activeTab?.isDiff, fontSize, wordWrap]);
+  }, [activeTab?.id, activeTab?.isDiff, fontSize, wordWrap, theme.id]);
 
   // Sync external clean disk reloads into CodeMirror without resetting cursor unnecessarily
   useEffect(() => {
